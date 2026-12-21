@@ -128,6 +128,31 @@ No se muestra una interfaz durante la ejecución. Al finalizar, abre
 generado con una copia embebida de los datos de `session.json`, sin servidor ni
 selector de archivos.
 
+## UI chat
+
+Install the UI dependencies, then run the agent API and web interface in
+separate terminals from the repository root:
+
+```sh
+npm --prefix ui install
+```
+
+Terminal 1:
+
+```sh
+cargo run -- serve
+```
+
+Terminal 2:
+
+```sh
+npm --prefix ui run dev
+```
+
+Open `http://127.0.0.1:5173`. Chat requests run through the agent API on port
+`3001`; after validation, the generated `index.html` is embedded in the same
+conversation. The UI proxies generated indicator and chart assets to the API.
+
 ## Uso
 
 ```sh

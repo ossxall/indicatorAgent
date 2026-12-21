@@ -1,3 +1,4 @@
+mod api;
 mod config;
 mod connectors;
 mod session;
@@ -10,9 +11,26 @@ use std::{env, io::Read, time::Instant};
 
 #[tokio::main]
 async fn main() -> Result<()> {
+    let args = env::args().skip(1).collect::<Vec<_>>();
+    if args.len() == 1 && args[0] == "serve" {
+        return api::serve().await;
+    }
+
+    let prompt_override = if args
+        .first()
+        .is_some_and(|argument| argument == "__run_prompt")
+    {
+        Some(
+            args.get(1)
+                .cloned()
+                .context("missing prompt for internal run")?,
+        )
+    } else {
+        None
+    };
     let session = SessionLogger::new();
     eprintln!("[indicator-agent] starting session {}", session.id());
-    let result = run(&session).await;
+    let result = run(&session, prompt_override).await;
     let status = match &result {
         Ok(workflow::RunOutcome::Rejected { .. }) => "rejected",
         Ok(workflow::RunOutcome::Created { .. }) => "succeeded",
@@ -57,20 +75,27 @@ async fn main() -> Result<()> {
     result.map(|_| ())
 }
 
-async fn run(session: &SessionLogger) -> Result<workflow::RunOutcome> {
+async fn run(
+    session: &SessionLogger,
+    prompt_override: Option<String>,
+) -> Result<workflow::RunOutcome> {
     let started = Instant::now();
     session.record("request", "started", None, None, None, None, None);
-    let args = env::args().skip(1).collect::<Vec<_>>().join(" ");
-    let prompt = match args.trim() {
-        "" => {
-            eprintln!("[indicator-agent] reading prompt from stdin");
-            let mut input = String::new();
-            std::io::stdin()
-                .read_to_string(&mut input)
-                .context("no se pudo leer el prompt desde stdin")?;
-            input
+    let prompt = match prompt_override {
+        Some(prompt) => prompt,
+        None => {
+            let args = env::args().skip(1).collect::<Vec<_>>().join(" ");
+            if !args.trim().is_empty() {
+                args
+            } else {
+                eprintln!("[indicator-agent] reading prompt from stdin");
+                let mut input = String::new();
+                std::io::stdin()
+                    .read_to_string(&mut input)
+                    .context("no se pudo leer el prompt desde stdin")?;
+                input
+            }
         }
-        prompt => prompt.to_owned(),
     };
 
     session.record(

@@ -20,6 +20,14 @@ export default defineConfig({
     }),
     vueDevTools(),
   ],
+  server: {
+    host: '127.0.0.1',
+    proxy: {
+      '/api': 'http://127.0.0.1:3001',
+      '/generated_indicators': 'http://127.0.0.1:3001',
+      '/open-charts': 'http://127.0.0.1:3001',
+    },
+  },
   resolve: {
     alias: {
       '@': fileURLToPath(new URL('./src', import.meta.url)),
