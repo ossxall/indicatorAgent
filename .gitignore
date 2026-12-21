@@ -1,4 +1,5 @@
 /target/
 /generated_indicators/
+/sessions/
 example
 open-charts

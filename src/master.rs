@@ -1,5 +1,6 @@
 use crate::{
     llm::LlmClient,
+    session::SessionLogger,
     subagents::{
         interpreter::{self, Interpretation},
         spec_builder::{self, BuildResult},
@@ -28,6 +29,69 @@ pub(crate) async fn run(
     user_prompt: &str,
     output_dir: &Path,
     debug_save_spec: bool,
+    session: &SessionLogger,
+) -> Result<RunOutcome> {
+    let started = Instant::now();
+    session.record(
+        "master",
+        "started",
+        None,
+        None,
+        Some(format!("prompt={} caracteres", user_prompt.chars().count())),
+        None,
+        None,
+    );
+    let result = run_inner(llm, user_prompt, output_dir, debug_save_spec, session).await;
+    match &result {
+        Ok(RunOutcome::Rejected { reason }) => session.record(
+            "master",
+            "rejected",
+            None,
+            Some(started.elapsed()),
+            None,
+            Some(reason.clone()),
+            None,
+        ),
+        Ok(RunOutcome::Created {
+            source_path,
+            javascript_path,
+            test_path,
+            index_path,
+            attempts,
+        }) => session.record(
+            "master",
+            "completed",
+            None,
+            Some(started.elapsed()),
+            Some(format!("attempts={attempts}")),
+            Some(format!(
+                "source={}\njavascript={}\ntests={}\npreview={}",
+                source_path.display(),
+                javascript_path.display(),
+                test_path.display(),
+                index_path.display()
+            )),
+            None,
+        ),
+        Err(error) => session.record(
+            "master",
+            "failed",
+            None,
+            Some(started.elapsed()),
+            None,
+            None,
+            Some(format!("{error:#}")),
+        ),
+    }
+    result
+}
+
+async fn run_inner(
+    llm: &LlmClient,
+    user_prompt: &str,
+    output_dir: &Path,
+    debug_save_spec: bool,
+    session: &SessionLogger,
 ) -> Result<RunOutcome> {
     let started = Instant::now();
     eprintln!("[indicator-agent] master started request");
@@ -36,7 +100,7 @@ pub(crate) async fn run(
         user_prompt.chars().count()
     );
     eprintln!("[indicator-agent] master dispatching to Interpreter");
-    match interpreter::interpret(llm, user_prompt).await? {
+    match interpreter::interpret(llm, user_prompt, session).await? {
         Interpretation::Reject { reason } => {
             eprintln!(
                 "[indicator-agent] Interpreter rejected request (reason={} characters, elapsed={:.1}s)",
@@ -50,7 +114,7 @@ pub(crate) async fn run(
                 "[indicator-agent] Interpreter accepted (specification={} characters); dispatching to specIndicator",
                 specification.chars().count()
             );
-            let spec = spec_indicator::expand(llm, user_prompt, &specification).await?;
+            let spec = spec_indicator::expand(llm, user_prompt, &specification, session).await?;
             eprintln!(
                 "[indicator-agent] specIndicator produced {} ({} inputs, {} parameters, {} algorithm steps, {} edge cases, {} test properties)",
                 spec.name,
@@ -69,7 +133,7 @@ pub(crate) async fn run(
                 );
             }
             eprintln!("[indicator-agent] master dispatching to specBuilder");
-            match spec_builder::build_and_test(llm, &spec).await? {
+            match spec_builder::build_and_test(llm, &spec, session).await? {
                 BuildResult::Passed {
                     source,
                     javascript,
@@ -80,7 +144,7 @@ pub(crate) async fn run(
                     eprintln!(
                         "[indicator-agent] specBuilder passed after {attempts} attempt(s); dispatching to visualBuilder"
                     );
-                    let index_html = visual_builder::build_index_html(llm, &spec).await;
+                    let index_html = visual_builder::build_index_html(llm, &spec, session).await;
                     eprintln!(
                         "[indicator-agent] visualBuilder created index.html ({} characters); saving artifacts",
                         index_html.chars().count()

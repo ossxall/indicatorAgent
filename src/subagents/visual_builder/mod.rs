@@ -1,5 +1,6 @@
-use crate::{llm::LlmClient, subagents::spec_indicator::IndicatorSpec};
+use crate::{llm::LlmClient, session::SessionLogger, subagents::spec_indicator::IndicatorSpec};
 use serde::Deserialize;
+use std::time::Instant;
 
 const SYSTEM_PROMPT: &str = r##"
 Eres visualBuilder. El indicador ya fue generado y validado por specBuilder.
@@ -66,7 +67,21 @@ fn fallback_style() -> VisualStyle {
 /// Chooses a safe chart style and creates a local preview page for the
 /// validated scalar indicator. The page imports compiled JavaScript modules
 /// so static servers do not need to understand TypeScript MIME types.
-pub(crate) async fn build_index_html(llm: &LlmClient, spec: &IndicatorSpec) -> String {
+pub(crate) async fn build_index_html(
+    llm: &LlmClient,
+    spec: &IndicatorSpec,
+    session: &SessionLogger,
+) -> String {
+    let started = Instant::now();
+    session.record(
+        "visualBuilder",
+        "started",
+        None,
+        None,
+        Some(format!("indicator={}", spec.name)),
+        None,
+        None,
+    );
     let style = match llm
         .complete(
             "visualBuilder",
@@ -75,12 +90,22 @@ pub(crate) async fn build_index_html(llm: &LlmClient, spec: &IndicatorSpec) -> S
                 "Especificación validada del indicador:\n{}",
                 serde_json::to_string(spec).unwrap_or_default()
             ),
+            session,
         )
         .await
     {
         Ok(response) => match VisualStyle::parse(&response) {
             Some(style) => style,
             None => {
+                session.record(
+                    "visualBuilder",
+                    "fallback",
+                    None,
+                    None,
+                    Some("Respuesta de estilo inválida; se usó el estilo predeterminado".into()),
+                    Some(response),
+                    None,
+                );
                 eprintln!(
                     "[indicator-agent] visualBuilder returned an invalid style; using the default"
                 );
@@ -88,6 +113,18 @@ pub(crate) async fn build_index_html(llm: &LlmClient, spec: &IndicatorSpec) -> S
             }
         },
         Err(error) => {
+            session.record(
+                "visualBuilder",
+                "fallback",
+                None,
+                None,
+                Some(
+                    "No se pudo obtener el estilo del modelo; se usó el estilo predeterminado"
+                        .into(),
+                ),
+                None,
+                Some(format!("{error:#}")),
+            );
             eprintln!(
                 "[indicator-agent] visualBuilder failed ({error:#}); using the default style"
             );
@@ -95,7 +132,21 @@ pub(crate) async fn build_index_html(llm: &LlmClient, spec: &IndicatorSpec) -> S
         }
     };
 
-    render_index_html(spec, style)
+    let style_details = format!(
+        "kind={}, color={}, lineWidth={}",
+        style.kind, style.color, style.line_width
+    );
+    let index_html = render_index_html(spec, style);
+    session.record(
+        "visualBuilder",
+        "completed",
+        None,
+        Some(started.elapsed()),
+        Some(style_details),
+        Some(index_html.clone()),
+        None,
+    );
+    index_html
 }
 
 fn render_index_html(spec: &IndicatorSpec, style: VisualStyle) -> String {

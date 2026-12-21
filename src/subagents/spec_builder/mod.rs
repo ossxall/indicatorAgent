@@ -1,5 +1,6 @@
 use crate::{
     llm::LlmClient,
+    session::SessionLogger,
     subagents::spec_indicator::{self, IndicatorSpec, TestProperty},
 };
 use anyhow::{Context, Result, bail};
@@ -136,6 +137,7 @@ pub(crate) fn save_expanded_spec(output_dir: &Path, spec: &IndicatorSpec) -> Res
 pub(crate) async fn build_and_test(
     llm: &LlmClient,
     initial_spec: &IndicatorSpec,
+    session: &SessionLogger,
 ) -> Result<BuildResult> {
     spec_indicator::validate(initial_spec)?;
     let mut spec = initial_spec.clone();
@@ -147,6 +149,15 @@ pub(crate) async fn build_and_test(
 
     for attempt in 1..=MAX_ATTEMPTS {
         let attempt_started = Instant::now();
+        session.record(
+            "specBuilder",
+            "attempt_started",
+            Some(attempt),
+            None,
+            Some(format!("indicator={}", spec.name)),
+            None,
+            None,
+        );
         eprintln!(
             "[indicator-agent] specBuilder attempt {attempt}/{MAX_ATTEMPTS} started (indicator={})",
             spec.name
@@ -167,12 +178,21 @@ pub(crate) async fn build_and_test(
             );
             let code_phase = phase_for_attempt("specBuilder/code", attempt);
             let response = match llm
-                .complete(&code_phase, CODE_SYSTEM_PROMPT, &code_prompt)
+                .complete(&code_phase, CODE_SYSTEM_PROMPT, &code_prompt, session)
                 .await
             {
                 Ok(response) => response,
                 Err(error) => {
                     last_diagnostics = format!("falló la generación TypeScript: {error:#}");
+                    session.record(
+                        "specBuilder",
+                        "attempt_failed",
+                        Some(attempt),
+                        Some(attempt_started.elapsed()),
+                        Some("generación TypeScript".to_owned()),
+                        None,
+                        Some(last_diagnostics.clone()),
+                    );
                     eprintln!(
                         "[indicator-agent] specBuilder TypeScript generation failed on attempt {attempt}: {error:#}"
                     );
@@ -198,6 +218,15 @@ pub(crate) async fn build_and_test(
             cached_source = Some(source.clone());
             source
         };
+        session.record(
+            "specBuilder",
+            "typescript_generated",
+            Some(attempt),
+            None,
+            None,
+            Some(source.clone()),
+            None,
+        );
 
         eprintln!(
             "[indicator-agent] specBuilder attempt {attempt}/{MAX_ATTEMPTS}: generating tests from {} explicit fast-check properties (source_reused={reused_source})",
@@ -205,6 +234,15 @@ pub(crate) async fn build_and_test(
         );
         let tests = generate_tests(&module_name, &spec);
         let tests = append_mandatory_range_test(&tests, &module_name, &spec);
+        session.record(
+            "specBuilder",
+            "tests_generated",
+            Some(attempt),
+            None,
+            None,
+            Some(tests.clone()),
+            None,
+        );
         eprintln!(
             "[indicator-agent] specBuilder tests generated on attempt {attempt} ({} characters)",
             tests.chars().count()
@@ -222,11 +260,33 @@ pub(crate) async fn build_and_test(
                 eprintln!(
                     "[indicator-agent] specBuilder static validation passed on attempt {attempt}"
                 );
-                run_validation(&source, &tests, &module_name).await
+                run_validation(&source, &tests, &module_name, session).await
             }
         };
         match test_result {
             Ok(javascript) => {
+                session.record(
+                    "specBuilder",
+                    "attempt_passed",
+                    Some(attempt),
+                    Some(attempt_started.elapsed()),
+                    Some("TypeScript compilado y pruebas fast-check aprobadas".to_owned()),
+                    Some(javascript.clone()),
+                    None,
+                );
+                session.record(
+                    "specBuilder",
+                    "completed",
+                    Some(attempt),
+                    Some(attempt_started.elapsed()),
+                    Some("Artefactos finales validados".to_owned()),
+                    Some(format!(
+                        "package.json:\n{}\n\nJavaScript compilado:\n{}",
+                        package_json(),
+                        javascript
+                    )),
+                    None,
+                );
                 eprintln!(
                     "[indicator-agent] specBuilder attempt {attempt}/{MAX_ATTEMPTS} passed (elapsed={:.1}s)",
                     attempt_started.elapsed().as_secs_f64()
@@ -240,6 +300,15 @@ pub(crate) async fn build_and_test(
                 });
             }
             Err(diagnostics) => {
+                session.record(
+                    "specBuilder",
+                    "attempt_failed",
+                    Some(attempt),
+                    Some(attempt_started.elapsed()),
+                    Some("validación estática/ejecución de pruebas".to_owned()),
+                    None,
+                    Some(diagnostics.clone()),
+                );
                 eprintln!(
                     "[indicator-agent] specBuilder attempt {attempt}/{MAX_ATTEMPTS} failed validation ({} diagnostic characters, elapsed={:.1}s)",
                     diagnostics.chars().count(),
@@ -270,7 +339,9 @@ pub(crate) async fn build_and_test(
                     eprintln!(
                         "[indicator-agent] specBuilder repairing explicit fast-check code after test failure"
                     );
-                    match repair_test_properties(llm, &spec, &source, &tests, &diagnostics).await {
+                    match repair_test_properties(llm, &spec, &source, &tests, &diagnostics, session)
+                        .await
+                    {
                         Ok(properties) => {
                             let changed = properties
                                 .iter()
@@ -290,6 +361,15 @@ pub(crate) async fn build_and_test(
                             );
                         }
                         Err(error) => {
+                            session.record(
+                                "specBuilder/tests/repair",
+                                "failed",
+                                Some(attempt),
+                                None,
+                                None,
+                                None,
+                                Some(format!("{error:#}")),
+                            );
                             eprintln!(
                                 "[indicator-agent] fast-check test repair failed: {error:#}; falling back to implementation/specification repair"
                             );
@@ -310,9 +390,28 @@ pub(crate) async fn build_and_test(
                     let preserve_test_properties = attempted_test_repair_for_source;
                     cached_source = None;
                     attempted_test_repair_for_source = false;
-                    match revise_spec(llm, &spec, &failure_context, preserve_test_properties).await
+                    match revise_spec(
+                        llm,
+                        &spec,
+                        &failure_context,
+                        preserve_test_properties,
+                        session,
+                    )
+                    .await
                     {
                         Ok(revised) => {
+                            session.record(
+                                "specBuilder",
+                                "specification_repaired",
+                                Some(attempt + 1),
+                                None,
+                                None,
+                                Some(
+                                    spec_indicator::to_prompt_json(&revised)
+                                        .unwrap_or_else(|error| error.to_string()),
+                                ),
+                                None,
+                            );
                             eprintln!(
                                 "[indicator-agent] repaired specification accepted (name={}, inputs={}, parameters={}, properties={})",
                                 revised.name,
@@ -323,6 +422,15 @@ pub(crate) async fn build_and_test(
                             spec = revised;
                         }
                         Err(error) => {
+                            session.record(
+                                "specBuilder/spec-repair",
+                                "failed",
+                                Some(attempt + 1),
+                                None,
+                                None,
+                                None,
+                                Some(format!("{error:#}")),
+                            );
                             eprintln!("[indicator-agent] specification repair failed: {error:#}");
                             previous_failure_context = format!(
                                 "{failure_context}\n\nLa reparación de la especificación también falló:\n{error:#}"
@@ -339,6 +447,15 @@ pub(crate) async fn build_and_test(
         }
     }
 
+    session.record(
+        "specBuilder",
+        "failed",
+        Some(MAX_ATTEMPTS),
+        None,
+        Some("Se agotaron los intentos de generación/validación".to_owned()),
+        None,
+        Some(last_diagnostics.clone()),
+    );
     Ok(BuildResult::Failed {
         attempts: MAX_ATTEMPTS,
         details: last_diagnostics,
@@ -350,6 +467,7 @@ async fn revise_spec(
     spec: &IndicatorSpec,
     previous_failure_context: &str,
     preserve_test_properties: bool,
+    session: &SessionLogger,
 ) -> Result<IndicatorSpec> {
     eprintln!(
         "[indicator-agent] specBuilder requesting specification repair (failure_context={} characters)",
@@ -372,6 +490,7 @@ async fn revise_spec(
                 bounded(previous_failure_context, RETRY_CONTEXT_LIMIT),
                 preservation_instruction
             ),
+            session,
         )
         .await?;
     eprintln!(
@@ -393,6 +512,7 @@ async fn repair_test_properties(
     source: &str,
     tests: &str,
     diagnostics: &str,
+    session: &SessionLogger,
 ) -> Result<Vec<TestProperty>> {
     let properties_json = serde_json::to_string_pretty(&spec.properties_to_test)
         .context("no se pudieron serializar las propiedades fast-check")?;
@@ -412,6 +532,7 @@ async fn repair_test_properties(
             "specBuilder/tests/repair",
             TEST_REPAIR_SYSTEM_PROMPT,
             &request,
+            session,
         )
         .await
         .context("no se pudo solicitar la reparación de propiedades fast-check")?;
@@ -829,7 +950,12 @@ fn contains_forbidden_identifier(source: &str) -> bool {
     forbidden.iter().any(|token| words.contains(token))
 }
 
-async fn run_validation(source: &str, tests: &str, module_name: &str) -> Result<String, String> {
+async fn run_validation(
+    source: &str,
+    tests: &str,
+    module_name: &str,
+    session: &SessionLogger,
+) -> Result<String, String> {
     let workspace = tempfile::tempdir().map_err(|error| error.to_string())?;
     eprintln!(
         "[indicator-agent] validation workspace created: {}",
@@ -859,6 +985,7 @@ async fn run_validation(source: &str, tests: &str, module_name: &str) -> Result<
         ],
         workspace.path(),
         WORKSPACE_TIMEOUT,
+        session,
     )
     .await
     .map_err(|error| format!("no se pudieron instalar fast-check y TypeScript: {error}"))?;
@@ -871,9 +998,15 @@ async fn run_validation(source: &str, tests: &str, module_name: &str) -> Result<
     eprintln!("[indicator-agent] validation dependencies installed");
 
     eprintln!("[indicator-agent] type-checking and compiling generated TypeScript in one pass");
-    let compile = run_command("npm", &["run", "buildtest"], workspace.path(), TEST_TIMEOUT)
-        .await
-        .map_err(|error| format!("TypeScript no pudo compilar los tests: {error}"))?;
+    let compile = run_command(
+        "npm",
+        &["run", "buildtest"],
+        workspace.path(),
+        TEST_TIMEOUT,
+        session,
+    )
+    .await
+    .map_err(|error| format!("TypeScript no pudo compilar los tests: {error}"))?;
     if !compile.success {
         return Err(format!(
             "falló la compilación TypeScript:\n{}",
@@ -892,7 +1025,7 @@ async fn run_validation(source: &str, tests: &str, module_name: &str) -> Result<
         test_file.as_str(),
     ];
     eprintln!("[indicator-agent] running fast-check property tests");
-    let tests = run_command("node", &test_args, workspace.path(), TEST_TIMEOUT)
+    let tests = run_command("node", &test_args, workspace.path(), TEST_TIMEOUT, session)
         .await
         .map_err(|error| format!("fast-check no pudo ejecutarse: {error}"))?;
     if !tests.success {
@@ -921,6 +1054,7 @@ async fn run_command(
     args: &[&str],
     current_dir: &Path,
     limit: Duration,
+    session: &SessionLogger,
 ) -> Result<CommandOutput, String> {
     let command_label = format!("{program} {}", args.join(" "));
     let started = Instant::now();
@@ -928,6 +1062,15 @@ async fn run_command(
         "[indicator-agent] validation command started: {command_label} (timeout={}s, cwd={})",
         limit.as_secs(),
         current_dir.display()
+    );
+    session.record(
+        "specBuilder/validation",
+        "command_started",
+        None,
+        None,
+        Some(format!("{command_label}; cwd={}", current_dir.display())),
+        None,
+        None,
     );
     let mut command = Command::new(program);
     command
@@ -943,28 +1086,73 @@ async fn run_command(
         .kill_on_drop(true);
     let output = match timeout(limit, command.output()).await {
         Err(_) => {
+            let error = format!("{program} excedió el tiempo límite");
+            session.record(
+                "specBuilder/validation",
+                "command_failed",
+                None,
+                Some(started.elapsed()),
+                Some(command_label.clone()),
+                None,
+                Some(error.clone()),
+            );
             eprintln!(
                 "[indicator-agent] validation command timed out: {command_label} (elapsed={:.1}s)",
                 started.elapsed().as_secs_f64()
             );
-            return Err(format!("{program} excedió el tiempo límite"));
+            return Err(error);
         }
         Ok(Err(error)) => {
+            let diagnostic = format!("no se pudo iniciar {program}: {error}");
+            session.record(
+                "specBuilder/validation",
+                "command_failed",
+                None,
+                Some(started.elapsed()),
+                Some(command_label.clone()),
+                None,
+                Some(diagnostic.clone()),
+            );
             eprintln!(
                 "[indicator-agent] validation command could not start: {command_label}: {error}"
             );
-            return Err(format!("no se pudo iniciar {program}: {error}"));
+            return Err(diagnostic);
         }
         Ok(Ok(output)) => output,
     };
-    let mut combined = String::from_utf8_lossy(&output.stdout).into_owned();
-    combined.push_str(&String::from_utf8_lossy(&output.stderr));
+    let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
+    let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+    let mut combined = stdout.clone();
+    combined.push_str(&stderr);
     eprintln!(
         "[indicator-agent] validation command finished: {command_label} (success={}, exit_code={:?}, output={} bytes, elapsed={:.1}s)",
         output.status.success(),
         output.status.code(),
         combined.len(),
         started.elapsed().as_secs_f64()
+    );
+    session.record(
+        "specBuilder/validation",
+        if output.status.success() {
+            "command_completed"
+        } else {
+            "command_failed"
+        },
+        None,
+        Some(started.elapsed()),
+        Some(format!(
+            "{command_label}; success={}, exit_code={:?}, output_bytes={}",
+            output.status.success(),
+            output.status.code(),
+            combined.len()
+        )),
+        Some(format!("stdout:\n{stdout}\nstderr:\n{stderr}")),
+        (!output.status.success()).then(|| {
+            format!(
+                "comando {command_label} terminó con código {:?}",
+                output.status.code()
+            )
+        }),
     );
     if !output.status.success() {
         eprintln!(

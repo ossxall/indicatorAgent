@@ -40,6 +40,14 @@ subagentes, tamaños de respuestas, tiempos, validaciones, comandos ejecutados y
 diagnósticos acotados cuando falla una prueba. No imprime la clave de API ni el
 contenido completo de los prompts o respuestas del modelo.
 
+Cada ejecución recibe un `session_id`. Al terminar, guarda todos sus eventos en
+un único archivo `sessions/<session_id>/session.json`, tanto si finaliza con
+éxito como si es rechazada o falla. El archivo incluye el prompt, los outputs
+generados por cada etapa y los diagnósticos completos; no incluye la clave de
+API. El directorio y el archivo se crean con permisos privados en sistemas Unix,
+y `sessions/` está excluido de Git. Los eventos se mantienen en memoria y se
+persisten al final del flujo.
+
 ## Uso
 
 ```sh

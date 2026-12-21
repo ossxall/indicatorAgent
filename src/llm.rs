@@ -1,3 +1,4 @@
+use crate::session::SessionLogger;
 use anyhow::{Context, Result, bail};
 use reqwest::Client;
 use serde::Serialize;
@@ -71,7 +72,53 @@ impl LlmClient {
         })
     }
 
-    pub(crate) async fn complete(&self, phase: &str, system: &str, user: &str) -> Result<String> {
+    pub(crate) async fn complete(
+        &self,
+        phase: &str,
+        system: &str,
+        user: &str,
+        session: &SessionLogger,
+    ) -> Result<String> {
+        let started = Instant::now();
+        session.record(
+            format!("llm/{phase}"),
+            "started",
+            None,
+            None,
+            Some(format!(
+                "model={}, system_prompt={} caracteres, user_prompt={} caracteres",
+                self.model,
+                system.chars().count(),
+                user.chars().count()
+            )),
+            None,
+            None,
+        );
+        let result = self.complete_inner(phase, system, user).await;
+        match &result {
+            Ok(output) => session.record(
+                format!("llm/{phase}"),
+                "completed",
+                None,
+                Some(started.elapsed()),
+                None,
+                Some(output.clone()),
+                None,
+            ),
+            Err(error) => session.record(
+                format!("llm/{phase}"),
+                "failed",
+                None,
+                Some(started.elapsed()),
+                None,
+                None,
+                Some(format!("{error:#}")),
+            ),
+        }
+        result
+    }
+
+    async fn complete_inner(&self, phase: &str, system: &str, user: &str) -> Result<String> {
         let started = Instant::now();
         let reasoning_max_tokens = reasoning_budget_for_model(&self.model, phase);
         let reasoning_max_tokens_label = reasoning_max_tokens.map_or_else(
@@ -119,7 +166,10 @@ impl LlmClient {
                     "[indicator-agent] OpenCode request failed: {phase} ({category}, {:.1}s)",
                     started.elapsed().as_secs_f64()
                 );
-                anyhow::anyhow!("falló la conexión con OpenCode ({category})")
+                anyhow::anyhow!(
+                    "falló la conexión con OpenCode ({category}): {}",
+                    error.without_url()
+                )
             })?;
         let status = response.status();
         if !status.is_success() {
@@ -228,16 +278,18 @@ impl LlmClient {
 }
 
 async fn describe_http_error_body(response: &mut reqwest::Response) -> String {
-    const MAX_ERROR_BODY_BYTES: usize = 8_192;
+    const MAX_ERROR_BODY_BYTES: usize = MAX_RESPONSE_BYTES;
 
     let mut bytes = Vec::new();
-    while bytes.len() < MAX_ERROR_BODY_BYTES {
+    let mut truncated = false;
+    while bytes.len() <= MAX_ERROR_BODY_BYTES {
         match response.chunk().await {
             Ok(Some(chunk)) => {
-                let remaining = MAX_ERROR_BODY_BYTES - bytes.len();
+                let remaining = (MAX_ERROR_BODY_BYTES + 1).saturating_sub(bytes.len());
                 let length = chunk.len().min(remaining);
                 bytes.extend_from_slice(&chunk[..length]);
                 if length < chunk.len() {
+                    truncated = true;
                     break;
                 }
             }
@@ -246,10 +298,20 @@ async fn describe_http_error_body(response: &mut reqwest::Response) -> String {
         }
     }
 
-    let Ok(body) = serde_json::from_slice::<Value>(&bytes) else {
-        return "el proveedor no devolvió un error JSON legible".to_owned();
+    if bytes.len() > MAX_ERROR_BODY_BYTES {
+        bytes.truncate(MAX_ERROR_BODY_BYTES);
+        truncated = true;
+    }
+    let body = String::from_utf8_lossy(&bytes);
+    let detail = match serde_json::from_slice::<Value>(&bytes) {
+        Ok(body) => format!("{}; cuerpo completo: {body}", describe_http_error(&body)),
+        Err(_) => format!("cuerpo de error no JSON: {body}"),
     };
-    describe_http_error(&body)
+    if truncated {
+        format!("{detail} [cuerpo truncado en {MAX_ERROR_BODY_BYTES} bytes]")
+    } else {
+        detail
+    }
 }
 
 fn describe_usage(response: &Value) -> String {
@@ -459,6 +521,26 @@ fn value_excerpt(value: Option<&Value>) -> String {
     }
 }
 
+fn describe_http_error(body: &Value) -> String {
+    let error = body.get("error");
+    let code = error.and_then(|error| error.get("code")).map_or_else(
+        || "desconocido".to_owned(),
+        |value| value_label(Some(value)),
+    );
+    let message = error
+        .and_then(|error| error.get("message"))
+        .or_else(|| body.get("message"))
+        .map_or_else(
+            || "sin mensaje".to_owned(),
+            |value| match value {
+                Value::String(message) => message.clone(),
+                other => other.to_string(),
+            },
+        );
+
+    format!("provider_error=(code={code}, message={message})")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -578,21 +660,4 @@ mod tests {
         assert!(diagnostic.contains("reasoning_content=string(17 chars)"));
         assert!(!diagnostic.contains("private reasoning"));
     }
-}
-
-fn describe_http_error(body: &Value) -> String {
-    let error = body.get("error");
-    let code = error.and_then(|error| error.get("code")).map_or_else(
-        || "desconocido".to_owned(),
-        |value| value_label(Some(value)),
-    );
-    let message = error
-        .and_then(|error| error.get("message"))
-        .or_else(|| body.get("message"))
-        .map_or_else(
-            || "sin mensaje".to_owned(),
-            |value| value_excerpt(Some(value)),
-        );
-
-    format!("provider_error=(code={code}, message={message})")
 }

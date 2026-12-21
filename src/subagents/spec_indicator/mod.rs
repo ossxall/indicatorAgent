@@ -1,6 +1,7 @@
-use crate::llm::LlmClient;
+use crate::{llm::LlmClient, session::SessionLogger};
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
+use std::time::Instant;
 
 const MAX_GENERATION_ATTEMPTS: usize = 2;
 
@@ -146,6 +147,53 @@ pub(crate) async fn expand(
     llm: &LlmClient,
     user_prompt: &str,
     interpreted_specification: &str,
+    session: &SessionLogger,
+) -> Result<IndicatorSpec> {
+    let started = Instant::now();
+    session.record(
+        "specIndicator",
+        "started",
+        None,
+        None,
+        Some(format!(
+            "accepted_specification={} caracteres",
+            interpreted_specification.chars().count()
+        )),
+        None,
+        None,
+    );
+    let result = expand_inner(llm, user_prompt, interpreted_specification, session).await;
+    match &result {
+        Ok(spec) => session.record(
+            "specIndicator",
+            "completed",
+            None,
+            Some(started.elapsed()),
+            None,
+            Some(
+                serde_json::to_string_pretty(spec)
+                    .unwrap_or_else(|error| format!("no se pudo serializar spec: {error}")),
+            ),
+            None,
+        ),
+        Err(error) => session.record(
+            "specIndicator",
+            "failed",
+            None,
+            Some(started.elapsed()),
+            None,
+            None,
+            Some(format!("{error:#}")),
+        ),
+    }
+    result
+}
+
+async fn expand_inner(
+    llm: &LlmClient,
+    user_prompt: &str,
+    interpreted_specification: &str,
+    session: &SessionLogger,
 ) -> Result<IndicatorSpec> {
     eprintln!(
         "[indicator-agent] specIndicator expanding request (prompt={} characters, accepted_specification={} characters)",
@@ -173,7 +221,7 @@ pub(crate) async fn expand(
                 previous_error.as_deref().unwrap_or("salida inválida")
             )
         };
-        let response = match llm.complete(phase, SYSTEM_PROMPT, &request).await {
+        let response = match llm.complete(phase, SYSTEM_PROMPT, &request, session).await {
             Ok(response) => response,
             Err(error) if attempt < MAX_GENERATION_ATTEMPTS => {
                 eprintln!(

@@ -1,6 +1,7 @@
-use crate::llm::LlmClient;
+use crate::{llm::LlmClient, session::SessionLogger};
 use anyhow::{Context, Result};
 use serde::Deserialize;
+use std::time::Instant;
 
 const SYSTEM_PROMPT: &str = r#"
 Eres Interpreter, el primer subagente de un sistema que solo crea indicadores
@@ -34,7 +35,59 @@ pub(crate) enum Interpretation {
     Accept { specification: String },
 }
 
-pub(crate) async fn interpret(llm: &LlmClient, prompt: &str) -> Result<Interpretation> {
+pub(crate) async fn interpret(
+    llm: &LlmClient,
+    prompt: &str,
+    session: &SessionLogger,
+) -> Result<Interpretation> {
+    let started = Instant::now();
+    session.record(
+        "Interpreter",
+        "started",
+        None,
+        None,
+        Some(format!("prompt={} caracteres", prompt.chars().count())),
+        None,
+        None,
+    );
+    let result = interpret_inner(llm, prompt, session).await;
+    match &result {
+        Ok(Interpretation::Reject { reason }) => session.record(
+            "Interpreter",
+            "rejected",
+            None,
+            Some(started.elapsed()),
+            None,
+            Some(reason.clone()),
+            None,
+        ),
+        Ok(Interpretation::Accept { specification }) => session.record(
+            "Interpreter",
+            "accepted",
+            None,
+            Some(started.elapsed()),
+            None,
+            Some(specification.clone()),
+            None,
+        ),
+        Err(error) => session.record(
+            "Interpreter",
+            "failed",
+            None,
+            Some(started.elapsed()),
+            None,
+            None,
+            Some(format!("{error:#}")),
+        ),
+    }
+    result
+}
+
+async fn interpret_inner(
+    llm: &LlmClient,
+    prompt: &str,
+    session: &SessionLogger,
+) -> Result<Interpretation> {
     eprintln!(
         "[indicator-agent] Interpreter analyzing request ({} characters)",
         prompt.chars().count()
@@ -44,6 +97,7 @@ pub(crate) async fn interpret(llm: &LlmClient, prompt: &str) -> Result<Interpret
             "Interpreter",
             SYSTEM_PROMPT,
             &format!("Mensaje del usuario:\n{}", prompt.trim()),
+            session,
         )
         .await?;
     eprintln!(

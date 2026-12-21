@@ -1,15 +1,65 @@
 mod config;
 mod llm;
 mod master;
+mod session;
 mod subagents;
 
 use anyhow::{Context, Result};
+use session::SessionLogger;
 use std::{env, io::Read, time::Instant};
 
 #[tokio::main]
 async fn main() -> Result<()> {
+    let session = SessionLogger::new();
+    eprintln!("[indicator-agent] starting session {}", session.id());
+    let result = run(&session).await;
+    let status = match &result {
+        Ok(master::RunOutcome::Rejected { .. }) => "rejected",
+        Ok(master::RunOutcome::Created { .. }) => "succeeded",
+        Err(error) => {
+            session.record(
+                "request",
+                "failed",
+                None,
+                None,
+                None,
+                None,
+                Some(format!("{error:#}")),
+            );
+            "failed"
+        }
+    };
+    session.finish(status);
+
+    let persisted = session.persist();
+    match persisted {
+        Ok(path) => {
+            eprintln!(
+                "[indicator-agent] session {} logs saved to {}",
+                session.id(),
+                path.display()
+            );
+        }
+        Err(error) => {
+            eprintln!(
+                "[indicator-agent] could not persist session {} logs: {error:#}",
+                session.id()
+            );
+            return match result {
+                Err(run_error) => Err(run_error.context(format!(
+                    "además, no se pudieron guardar los logs de sesión: {error}"
+                ))),
+                Ok(_) => Err(error).context("no se pudieron guardar los logs de sesión"),
+            };
+        }
+    }
+
+    result.map(|_| ())
+}
+
+async fn run(session: &SessionLogger) -> Result<master::RunOutcome> {
     let started = Instant::now();
-    eprintln!("[indicator-agent] starting");
+    session.record("request", "started", None, None, None, None, None);
     let args = env::args().skip(1).collect::<Vec<_>>().join(" ");
     let prompt = match args.trim() {
         "" => {
@@ -23,6 +73,15 @@ async fn main() -> Result<()> {
         prompt => prompt.to_owned(),
     };
 
+    session.record(
+        "input",
+        "received",
+        None,
+        None,
+        Some(format!("{} caracteres", prompt.chars().count())),
+        Some(prompt.clone()),
+        None,
+    );
     if prompt.trim().is_empty() {
         eprintln!("[indicator-agent] request stopped: prompt is empty");
         anyhow::bail!("Escribe una especificación breve del indicador.");
@@ -32,33 +91,103 @@ async fn main() -> Result<()> {
         prompt.chars().count()
     );
 
-    let config = config::Config::from_env()?;
+    session.record("configuration", "started", None, None, None, None, None);
+    let config = match config::Config::from_env() {
+        Ok(config) => {
+            session.record(
+                "configuration",
+                "completed",
+                None,
+                None,
+                Some(format!(
+                    "output_dir={}, save_spec={}",
+                    config.output_dir.display(),
+                    config.debug_save_spec
+                )),
+                None,
+                None,
+            );
+            config
+        }
+        Err(error) => {
+            session.record(
+                "configuration",
+                "failed",
+                None,
+                None,
+                None,
+                None,
+                Some(format!("{error:#}")),
+            );
+            return Err(error);
+        }
+    };
     eprintln!(
         "[indicator-agent] configuration loaded (output_dir={}, save_spec={})",
         config.output_dir.display(),
         config.debug_save_spec
     );
-    let llm = llm::LlmClient::from_env()?;
-
-    let outcome = match master::run(&llm, &prompt, &config.output_dir, config.debug_save_spec).await
-    {
-        Ok(outcome) => outcome,
+    session.record("llm/configuration", "started", None, None, None, None, None);
+    let llm = match llm::LlmClient::from_env() {
+        Ok(llm) => {
+            session.record(
+                "llm/configuration",
+                "completed",
+                None,
+                None,
+                None,
+                None,
+                None,
+            );
+            llm
+        }
         Err(error) => {
-            eprintln!(
-                "[indicator-agent] request failed after {:.1}s: {error:#}",
-                started.elapsed().as_secs_f64()
+            session.record(
+                "llm/configuration",
+                "failed",
+                None,
+                None,
+                None,
+                None,
+                Some(format!("{error:#}")),
             );
             return Err(error);
         }
     };
 
-    match outcome {
+    let outcome = master::run(
+        &llm,
+        &prompt,
+        &config.output_dir,
+        config.debug_save_spec,
+        session,
+    )
+    .await
+    .map_err(|error| {
+        eprintln!(
+            "[indicator-agent] request failed after {:.1}s: {error:#}",
+            started.elapsed().as_secs_f64()
+        );
+        error
+    })?;
+
+    match &outcome {
         master::RunOutcome::Rejected { reason } => {
             eprintln!(
                 "[indicator-agent] request rejected after {:.1}s",
                 started.elapsed().as_secs_f64()
             );
             println!("Solicitud rechazada: {reason}");
+            println!("Sesión: {}", session.id());
+            session.record(
+                "request",
+                "rejected",
+                None,
+                Some(started.elapsed()),
+                None,
+                Some(reason.clone()),
+                None,
+            );
         }
         master::RunOutcome::Created {
             source_path,
@@ -77,8 +206,24 @@ async fn main() -> Result<()> {
             println!("Tests:  {}", test_path.display());
             println!("Vista:  {}", index_path.display());
             println!("Intentos: {attempts}");
+            println!("Sesión: {}", session.id());
+            session.record(
+                "request",
+                "completed",
+                None,
+                Some(started.elapsed()),
+                Some(format!("attempts={attempts}")),
+                Some(format!(
+                    "Código: {}\nJS: {}\nTests: {}\nVista: {}",
+                    source_path.display(),
+                    javascript_path.display(),
+                    test_path.display(),
+                    index_path.display()
+                )),
+                None,
+            );
         }
     }
 
-    Ok(())
+    Ok(outcome)
 }
