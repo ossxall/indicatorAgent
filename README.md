@@ -62,7 +62,8 @@ enumera propiedades verificables. También declara los tipos TypeScript
 inferidos desde Zod y la firma de salida. `specBuilder` usa esos contratos en el
 código TypeScript y genera por separado los tests de propiedades; compila con
 TypeScript en modo estricto y ejecuta los tests en un entorno temporal aislado.
-Puede reparar la especificación/código hasta cinco intentos.
+Además, cada indicador debe pasar una prueba con 5.000 barras OHLCV
+deterministas. Puede reparar la especificación/código hasta cinco intentos.
 
 Los indicadores deben exportar `calculate(input)` y devolver una serie de
 números o `null` (por ejemplo, para el periodo de calentamiento). Los archivos

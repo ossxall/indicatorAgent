@@ -53,7 +53,9 @@ ningún otro import. Escribe exactamente un `fc.assert(fc.property(...))` por ca
 longitud y valores finitos. Respeta límites, enteros y tolerancias del contrato.
 Incluye comprobaciones deterministas de entrada vacía, errores por longitudes
 incompatibles y rechazos Zod de entradas no finitas y opciones inválidas cuando
-apliquen. La salida vacía debe ser [].
+apliquen. La salida vacía debe ser []. `specBuilder` añadirá por separado una
+prueba obligatoria del indicador con 5.000 barras OHLCV deterministas; no la
+dupliques ni la cuentes como propiedad fast-check.
 En `fc.property`, pon primero los arbitrarios y el callback al final; el callback
 debe devolver boolean. Forma correcta:
 `fc.assert(fc.property(fc.array(fc.integer()), (C) => calculate({ C }).length === C.length), { numRuns: 50 });`
@@ -230,6 +232,7 @@ pub(crate) async fn build_and_test(
             }
         };
         let tests = strip_fence(&tests).trim().to_owned();
+        let tests = append_mandatory_range_test(&tests, &module_name, &spec);
         eprintln!(
             "[indicator-agent] specBuilder tests received on attempt {attempt} ({} characters)",
             tests.chars().count()
@@ -385,6 +388,10 @@ fn validate_generated_files(
     {
         bail!("los tests deben usar node:test, fast-check y verificar rechazos");
     }
+    let mandatory_range_test = mandatory_range_test(module_name, spec);
+    if !tests.contains(&mandatory_range_test) {
+        bail!("falta la prueba obligatoria con 5.000 barras OHLCV deterministas");
+    }
     let assertions = tests.matches("fc.assert").count();
     if assertions != spec.properties_to_test.len() {
         bail!(
@@ -421,6 +428,73 @@ fn validate_generated_files(
         bail!("el código no cumple el contrato calculate/input/opciones con Zod");
     }
     Ok(())
+}
+
+fn append_mandatory_range_test(tests: &str, module_name: &str, spec: &IndicatorSpec) -> String {
+    format!("{tests}\n\n{}", mandatory_range_test(module_name, spec))
+}
+
+fn mandatory_range_test(module_name: &str, spec: &IndicatorSpec) -> String {
+    let inputs = spec
+        .inputs
+        .iter()
+        .map(|input| format!("  {}: data.{},", input.field, input.field))
+        .collect::<Vec<_>>()
+        .join("\n");
+    format!(
+        r#"// Mandatory specBuilder integration test: deterministic 5,000-bar OHLCV range.
+import {{ test as specBuilderRangeTest }} from "node:test";
+import specBuilderRangeAssert from "node:assert/strict";
+import {{ calculate as specBuilderRangeCalculate }} from "./{module_name}.js";
+
+type SpecBuilderOhlcvData = {{
+  O: number[];
+  H: number[];
+  L: number[];
+  C: number[];
+  V: number[];
+  T: number[];
+}};
+
+function createDeterministicOhlcvData(): SpecBuilderOhlcvData {{
+  const O: number[] = [];
+  const H: number[] = [];
+  const L: number[] = [];
+  const C: number[] = [];
+  const V: number[] = [];
+  const T: number[] = [];
+
+  for (let index = 0; index < 5_000; index += 1) {{
+    const trend = 100 + index * 0.01 + Math.sin(index * 0.031) * 2;
+    const open = trend + Math.sin(index * 0.13) * 0.4;
+    const close = trend + Math.cos(index * 0.17) * 0.5;
+    const spread = 0.1 + (index % 7) * 0.01;
+
+    O.push(open);
+    H.push(Math.max(open, close) + spread);
+    L.push(Math.min(open, close) - spread);
+    C.push(close);
+    V.push(500 + ((index * 7919) % 50_000));
+    T.push(1_700_000_000_000 + index * 60_000);
+  }}
+
+  return {{ O, H, L, C, V, T }};
+}}
+
+specBuilderRangeTest("indicator processes 5,000 deterministic OHLCV bars", () => {{
+  const data = createDeterministicOhlcvData();
+  const output = specBuilderRangeCalculate({{
+{inputs}
+  }});
+
+  specBuilderRangeAssert.equal(output.length, 5_000);
+  specBuilderRangeAssert.ok(
+    output.every((value) => value === null || Number.isFinite(value)),
+    "every non-null result must be finite",
+  );
+}});
+"#
+    )
 }
 
 fn validate_test_imports(tests: &str, module_name: &str) -> Result<()> {
@@ -904,7 +978,7 @@ mod tests {
 
     #[test]
     fn requires_fast_check_properties_for_the_spec() {
-        let tests = r#"
+        let generated_tests = r#"
 import fc from "fast-check";
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -923,6 +997,7 @@ test("Zod rejects invalid values", () => {
   assert.throws(() => calculate({ C: [2] }, { period: 0 }));
 });
 "#;
+        let tests = append_mandatory_range_test(generated_tests, "simple_average", &spec());
         let source = r#"import { z } from "zod";
  export const IndicatorInputSchema = z.object({ C: z.array(z.number().finite()).readonly() }).strict();
  export type IndicatorInput = z.input<typeof IndicatorInputSchema>;
@@ -933,11 +1008,14 @@ test("Zod rejects invalid values", () => {
    const parsedOptions = IndicatorOptionsSchema.parse(options ?? {});
    return parsedInput.C.map(() => parsedOptions.period);
 }"#;
-        assert!(validate_generated_files(source, tests, "simple_average", &spec(),).is_ok());
+        assert!(validate_generated_files(source, &tests, "simple_average", &spec(),).is_ok());
         let extra_property =
             format!("{tests}\nfc.assert(fc.property(fc.constant(true), (value) => value));");
         assert!(
             validate_generated_files(source, &extra_property, "simple_average", &spec()).is_err()
+        );
+        assert!(
+            validate_generated_files(source, generated_tests, "simple_average", &spec()).is_err()
         );
     }
 
@@ -946,6 +1024,7 @@ test("Zod rejects invalid values", () => {
         assert!(TEST_SYSTEM_PROMPT.contains("exactamente un `fc.assert(fc.property(...))`"));
         assert!(TEST_SYSTEM_PROMPT.contains("pon primero los arbitrarios y el callback al final"));
         assert!(TEST_SYSTEM_PROMPT.contains("No uses `fc.property((C) => ...)`"));
+        assert!(TEST_SYSTEM_PROMPT.contains("5.000 barras OHLCV deterministas"));
         assert!(TEST_SYSTEM_PROMPT.contains(
             "fc.assert(fc.property(fc.array(fc.integer()), (C) => calculate({ C }).length === C.length)"
         ));
