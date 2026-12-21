@@ -67,6 +67,14 @@ del mismo largo y números finitos. Respeta exactamente el dominio y los límite
 descritos en la especificación, incluidos los parámetros enteros. En
 propiedades de aritmética flotante usa una tolerancia si la especificación la
 indica.
+En cada `fc.property`, pasa primero uno o más arbitrarios (`fc.integer(...)`,
+`fc.array(...)`, etc.) y deja el callback tipado contextualmente como último
+argumento. Ejemplo válido:
+`fc.assert(fc.property(fc.array(fc.integer()), (C) => calculate({ C }).length === C.length), { numRuns: 50 });`
+Si hay varios argumentos, pasa un arbitrario por cada uno antes del callback.
+El callback debe comprobar y devolver un booleano. Nunca escribas
+`fc.property((C) => ...)`, `fc.property((N, v) => ...)` ni
+`fc.assert((C) => ...)`: no son propiedades válidas y causan errores de tipos.
 Comprueba también entradas vacías, longitudes no coincidentes y/o parámetros
 inválidos si están especificados; comprueba que las entradas no finitas y los
 parámetros fuera de rango o no enteros se rechacen con el esquema Zod. La salida
@@ -921,15 +929,15 @@ import fc from "fast-check";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { calculate } from "./simple_average.js";
-test("length", () => fc.assert(fc.property(fc.array(fc.double()), (C) => {
-  assert.equal(calculate({ C }).length, C.length);
-})));
-test("finite", () => fc.assert(fc.property(fc.array(fc.double()), (C) => {
-  assert.ok(calculate({ C }).every((value) => value === null || Number.isFinite(value)));
-})));
-test("constant", () => fc.assert(fc.property(fc.array(fc.constant(2)), (C) => {
-  assert.equal(calculate({ C }).length, C.length);
-})));
+test("length", () => fc.assert(fc.property(fc.array(fc.double()), (C) =>
+  calculate({ C }).length === C.length
+), { numRuns: 50 }));
+test("finite", () => fc.assert(fc.property(fc.array(fc.double()), (C) =>
+  calculate({ C }).every((value) => value === null || Number.isFinite(value))
+), { numRuns: 50 }));
+test("constant", () => fc.assert(fc.property(fc.array(fc.constant(2)), (C) =>
+  calculate({ C }).every((value) => value === null || value === 2)
+), { numRuns: 50 }));
 test("Zod rejects invalid values", () => {
   assert.throws(() => calculate({ C: [Number.NaN] }));
   assert.throws(() => calculate({ C: [2] }, { period: 0 }));
@@ -951,6 +959,19 @@ export function calculate(input: IndicatorInput, options?: IndicatorOptions): (n
             &spec(),
         )
         .is_ok());
+    }
+
+    #[test]
+    fn test_prompt_requires_arbitraries_before_property_callbacks() {
+        assert!(
+            TEST_SYSTEM_PROMPT.contains("pasa primero uno o más arbitrarios (`fc.integer(...)`")
+        );
+        assert!(
+            TEST_SYSTEM_PROMPT.contains("`fc.property((C) => ...)`, `fc.property((N, v) => ...)`")
+        );
+        assert!(TEST_SYSTEM_PROMPT.contains(
+            "fc.assert(fc.property(fc.array(fc.integer()), (C) => calculate({ C }).length === C.length)"
+        ));
     }
 
     #[test]
