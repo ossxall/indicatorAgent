@@ -68,6 +68,7 @@ pub(crate) struct GenerateRequest {
 struct GenerateResponse {
     message: String,
     preview_url: Option<String>,
+    session_id: Option<String>,
     visualization_instructions: Option<Value>,
 }
 
@@ -96,6 +97,10 @@ pub(crate) async fn serve() -> Result<()> {
         .route(
             "/sessions/{session_id}/indicator",
             get(session_preview_index),
+        )
+        .route(
+            "/sessions/{session_id}/timeline.html",
+            get(session_timeline),
         )
         .route(
             "/sessions/{session_id}/indicator/{*asset_path}",
@@ -283,6 +288,7 @@ async fn generate_indicator(
         return Ok(Json(GenerateResponse {
             message: reason.to_owned(),
             preview_url: None,
+            session_id: session_id_from_stdout(&stdout),
             visualization_instructions: None,
         }));
     }
@@ -317,6 +323,7 @@ async fn generate_indicator(
     Ok(Json(GenerateResponse {
         message: "Indicator generated and validated.".to_owned(),
         preview_url: Some(preview_url),
+        session_id: Some(session_id),
         visualization_instructions,
     }))
 }
@@ -327,6 +334,7 @@ fn api_error(status: StatusCode, message: &str) -> (StatusCode, Json<GenerateRes
         Json(GenerateResponse {
             message: message.to_owned(),
             preview_url: None,
+            session_id: None,
             visualization_instructions: None,
         }),
     )
@@ -360,6 +368,24 @@ async fn session_preview_index(
     Ok(Redirect::temporary(&format!(
         "/sessions/{session_id}/indicator/index.html"
     )))
+}
+
+async fn session_timeline(
+    State(state): State<ApiState>,
+    AxumPath(session_id): AxumPath<String>,
+) -> Result<Response, StatusCode> {
+    if !valid_session_id(&session_id) {
+        return Err(StatusCode::NOT_FOUND);
+    }
+
+    let contents = tokio::fs::read(state.sessions_dir.join(session_id).join("timeline.html"))
+        .await
+        .map_err(|_| StatusCode::NOT_FOUND)?;
+    Ok((
+        [(header::CONTENT_TYPE, "text/html; charset=utf-8")],
+        Body::from(contents),
+    )
+        .into_response())
 }
 
 async fn session_preview_asset(

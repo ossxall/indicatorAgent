@@ -10,6 +10,7 @@ interface ChatMessage {
   role: MessageRole
   parts: Array<{ type: 'text'; id: string; text: string }>
   previewUrl?: string
+  sessionId?: string
   visualizationInstructions?: VisualizationInstructions
 }
 
@@ -28,6 +29,7 @@ interface SavedChat {
 interface GenerateResponse {
   message: string
   previewUrl?: string | null
+  sessionId?: string | null
   visualizationInstructions?: VisualizationInstructions | null
 }
 
@@ -70,6 +72,13 @@ function createChatId(): string {
   return globalThis.crypto?.randomUUID?.() ?? `${Date.now()}-${Math.random().toString(36).slice(2)}`
 }
 
+function reportUrlForMessage(message: ChatMessage): string | undefined {
+  const sessionId =
+    message.sessionId ??
+    message.previewUrl?.match(/^\/sessions\/([A-Za-z0-9-]+)\/indicator(?:\/|$)/)?.[1]
+  return sessionId ? `/sessions/${encodeURIComponent(sessionId)}/timeline.html` : undefined
+}
+
 function isChatMessage(value: unknown): value is ChatMessage {
   if (!value || typeof value !== 'object') return false
   const message = value as Partial<ChatMessage>
@@ -86,6 +95,7 @@ function isChatMessage(value: unknown): value is ChatMessage {
         typeof (part as ChatMessage['parts'][number]).text === 'string',
     ) &&
     (message.previewUrl === undefined || typeof message.previewUrl === 'string') &&
+    (message.sessionId === undefined || typeof message.sessionId === 'string') &&
     (message.visualizationInstructions === undefined ||
       isVisualizationInstructions(message.visualizationInstructions))
   )
@@ -195,6 +205,7 @@ function updateChatMessage(
   messageId: number,
   text: string,
   previewUrl?: string,
+  sessionId?: string,
   visualizationInstructions?: VisualizationInstructions,
 ) {
   if (activeChatId.value === chatId) {
@@ -202,6 +213,7 @@ function updateChatMessage(
     if (message) {
       message.parts[0]!.text = text
       message.previewUrl = previewUrl
+      message.sessionId = sessionId
       message.visualizationInstructions = visualizationInstructions
       return
     }
@@ -213,6 +225,7 @@ function updateChatMessage(
 
   message.parts[0]!.text = text
   message.previewUrl = previewUrl
+  message.sessionId = sessionId
   message.visualizationInstructions = visualizationInstructions
   chat.updatedAt = Date.now()
   savedChats.value.sort((left, right) => right.updatedAt - left.updatedAt)
@@ -287,6 +300,7 @@ async function submitPrompt() {
       responseMessageId,
       result.message,
       result.previewUrl ?? undefined,
+      result.sessionId ?? undefined,
       result.visualizationInstructions ?? undefined,
     )
   } catch (error) {
@@ -418,14 +432,26 @@ function startNewChat() {
                     <UIcon name="i-lucide-chart-no-axes-combined" class="size-4 text-[#7dd3fc]" />
                     Indicator preview
                   </span>
-                  <a
-                    :href="message.previewUrl"
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    class="text-xs font-medium text-[#93c5fd] hover:text-white"
-                  >
-                    Open separately
-                  </a>
+                  <div class="flex items-center gap-3">
+                    <a
+                      v-if="reportUrlForMessage(message)"
+                      :href="reportUrlForMessage(message)"
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      class="inline-flex items-center gap-1 text-xs font-medium text-[#93c5fd] hover:text-white"
+                    >
+                      <UIcon name="i-lucide-file-text" class="size-3.5" />
+                      View report
+                    </a>
+                    <a
+                      :href="message.previewUrl"
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      class="text-xs font-medium text-[#93c5fd] hover:text-white"
+                    >
+                      Open separately
+                    </a>
+                  </div>
                 </div>
                 <IndicatorChart
                   :instructions="message.visualizationInstructions"
@@ -441,14 +467,26 @@ function startNewChat() {
                     <UIcon name="i-lucide-chart-no-axes-combined" class="size-4 text-[#7dd3fc]" />
                     Indicator preview
                   </span>
-                  <a
-                    :href="message.previewUrl"
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    class="text-xs font-medium text-[#93c5fd] hover:text-white"
-                  >
-                    Open separately
-                  </a>
+                  <div class="flex items-center gap-3">
+                    <a
+                      v-if="reportUrlForMessage(message)"
+                      :href="reportUrlForMessage(message)"
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      class="inline-flex items-center gap-1 text-xs font-medium text-[#93c5fd] hover:text-white"
+                    >
+                      <UIcon name="i-lucide-file-text" class="size-3.5" />
+                      View report
+                    </a>
+                    <a
+                      :href="message.previewUrl"
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      class="text-xs font-medium text-[#93c5fd] hover:text-white"
+                    >
+                      Open separately
+                    </a>
+                  </div>
                 </div>
                 <iframe
                   :src="message.previewUrl"
