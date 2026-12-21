@@ -38,6 +38,17 @@ export INDICATOR_AGENT_IMPLEMENTATION_MEMORY_DB="data/implementation_memory.lanc
 export INDICATOR_AGENT_DEBUG_SAVE_SPEC=false
 ```
 
+The root `config.yaml` controls successful implementation reuse and storage:
+
+```yaml
+implementation_memory:
+  enabled: true
+```
+
+Set `enabled` to `false` to disable both retrieval and storage of
+`implementation_memory`. The optional `INDICATOR_AGENT_IMPLEMENTATION_MEMORY_ENABLED`
+environment variable overrides the YAML value.
+
 `src/connectors/` provides the normalized internal chat and embeddings API.
 By default, the agent selects OpenCode (DeepSeek V4.1 Flash), or it can use
 OpenRouter through `INDICATOR_AGENT_PROVIDER`. Set `INDICATOR_AGENT_MODEL` to

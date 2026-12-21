@@ -555,6 +555,7 @@ mod tests {
             embedding_timeout_seconds: 1,
             database_path: root.path().join("knowledge.lancedb"),
             implementation_memory_database_path: root.path().join("implementation_memory.lancedb"),
+            implementation_memory_enabled: true,
         };
         assert_ne!(
             config.database_path,
@@ -574,6 +575,7 @@ mod tests {
             embedding_timeout_seconds: 5,
             database_path: root.path().join("knowledge.lancedb"),
             implementation_memory_database_path: root.path().join("implementation_memory.lancedb"),
+            implementation_memory_enabled: true,
         };
         let embeddings = EmbeddingClient::new(config.clone(), "test-api-key".to_owned())?;
         let memory = ImplementationMemory::open(&config, embeddings).await?;

@@ -7,7 +7,7 @@ use std::{env, time::Duration};
 use super::{ChatRequest, env_string};
 
 const DEFAULT_CHAT_ENDPOINT: &str = "https://opencode.ai/inference/openai/v1/chat/completions";
-const DEFAULT_CHAT_MODEL: &str = "deepseek-v4.1-flash";
+pub(super) const DEFAULT_CHAT_MODEL: &str = "deepseek-v4.1-flash";
 const DEFAULT_EMBEDDING_ENDPOINT: &str = "https://opencode.ai/inference/openai/v1/embeddings";
 const DEFAULT_EMBEDDING_MODEL: &str = "qwen3-embedding-8b";
 const MAX_EMBEDDING_INPUTS: usize = 64;

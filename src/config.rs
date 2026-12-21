@@ -1,6 +1,7 @@
 use anyhow::{Context, Result, bail};
+use serde::Deserialize;
 use std::{
-    env,
+    env, fs,
     path::{Component, Path, PathBuf},
 };
 
@@ -24,10 +25,30 @@ pub(crate) struct MemoryConfig {
     pub(crate) embedding_timeout_seconds: u64,
     pub(crate) database_path: PathBuf,
     pub(crate) implementation_memory_database_path: PathBuf,
+    pub(crate) implementation_memory_enabled: bool,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+struct FileConfig {
+    implementation_memory: ImplementationMemoryConfig,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(default)]
+struct ImplementationMemoryConfig {
+    enabled: bool,
+}
+
+impl Default for ImplementationMemoryConfig {
+    fn default() -> Self {
+        Self { enabled: true }
+    }
 }
 
 impl Config {
     pub(crate) fn from_env() -> Result<Self> {
+        let implementation_memory_enabled = implementation_memory_enabled_from_config()?;
         let output_dir = env::var_os("INDICATOR_AGENT_OUTPUT_DIR")
             .map(PathBuf::from)
             .unwrap_or_else(|| "sessions/indicator".into());
@@ -100,8 +121,44 @@ impl Config {
                 embedding_timeout_seconds,
                 database_path,
                 implementation_memory_database_path,
+                implementation_memory_enabled,
             },
         })
+    }
+
+    pub(crate) fn summary(&self) -> String {
+        format!(
+            "  - output_dir: {}\n  - save_spec: {}\n  - knowledge_database: {}\n  - implementation_memory_database: {}\n  - implementation_memory_enabled: {}\n  - embedding_model: {}\n  - embedding_revision: {}\n  - embedding_dimensions: {}\n  - embedding_timeout_seconds: {}",
+            self.output_dir.display(),
+            self.debug_save_spec,
+            self.memory.database_path.display(),
+            self.memory.implementation_memory_database_path.display(),
+            self.memory.implementation_memory_enabled,
+            self.memory.embedding_model_id,
+            self.memory.embedding_model_revision,
+            self.memory.embedding_dimensions,
+            self.memory.embedding_timeout_seconds
+        )
+    }
+}
+
+fn implementation_memory_enabled_from_config() -> Result<bool> {
+    let config_path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("config.yaml");
+    let file_config = match fs::read_to_string(&config_path) {
+        Ok(contents) => serde_yaml_ng::from_str::<FileConfig>(&contents)
+            .with_context(|| format!("could not parse {}", config_path.display()))?,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => FileConfig::default(),
+        Err(error) => {
+            return Err(error).with_context(|| format!("could not read {}", config_path.display()));
+        }
+    };
+
+    match env::var("INDICATOR_AGENT_IMPLEMENTATION_MEMORY_ENABLED") {
+        Ok(value) => parse_bool(&value).with_context(
+            || "INDICATOR_AGENT_IMPLEMENTATION_MEMORY_ENABLED must be true/false, yes/no, on/off, or 1/0",
+        ),
+        Err(env::VarError::NotPresent) => Ok(file_config.implementation_memory.enabled),
+        Err(error) => Err(error).context("could not read INDICATOR_AGENT_IMPLEMENTATION_MEMORY_ENABLED"),
     }
 }
 
@@ -178,6 +235,16 @@ mod tests {
             assert!(!parse_bool(disabled).unwrap(), "{disabled}");
         }
         assert!(parse_bool("sometimes").is_err());
+    }
+
+    #[test]
+    fn implementation_memory_is_enabled_by_default_and_can_be_disabled_in_yaml() {
+        let defaults: FileConfig = serde_yaml_ng::from_str("{}").unwrap();
+        let disabled: FileConfig =
+            serde_yaml_ng::from_str("implementation_memory:\n  enabled: false\n").unwrap();
+
+        assert!(defaults.implementation_memory.enabled);
+        assert!(!disabled.implementation_memory.enabled);
     }
 
     #[test]

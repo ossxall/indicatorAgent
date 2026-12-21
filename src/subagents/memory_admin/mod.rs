@@ -108,22 +108,25 @@ impl MemoryAdmin {
                 None
             }
         };
-        let implementation_memory = match ImplementationMemory::open(config, embeddings.clone())
-            .await
-        {
-            Ok(memory) => {
-                eprintln!(
-                    "[indicator-agent] implementation_memory opened at {}",
-                    config.implementation_memory_database_path.display()
-                );
-                Some(memory)
+        let implementation_memory = if config.implementation_memory_enabled {
+            match ImplementationMemory::open(config, embeddings.clone()).await {
+                Ok(memory) => {
+                    eprintln!(
+                        "[indicator-agent] implementation_memory opened at {}",
+                        config.implementation_memory_database_path.display()
+                    );
+                    Some(memory)
+                }
+                Err(error) => {
+                    eprintln!(
+                        "[indicator-agent] implementation_memory unavailable; continuing without past implementations: {error:#}"
+                    );
+                    None
+                }
             }
-            Err(error) => {
-                eprintln!(
-                    "[indicator-agent] implementation_memory unavailable; continuing without past implementations: {error:#}"
-                );
-                None
-            }
+        } else {
+            eprintln!("[indicator-agent] implementation_memory disabled by configuration");
+            None
         };
 
         Ok(Self {
@@ -149,7 +152,11 @@ impl MemoryAdmin {
                 "skipped",
                 None,
                 None,
-                Some("reason=implementation_memory_unavailable".to_owned()),
+                Some(if self.memory_config.implementation_memory_enabled {
+                    "reason=implementation_memory_unavailable".to_owned()
+                } else {
+                    "reason=implementation_memory_disabled".to_owned()
+                }),
                 None,
                 None,
             );
@@ -168,6 +175,18 @@ impl MemoryAdmin {
         session: &SessionLogger,
     ) -> Result<()> {
         let Some(memory) = &self.implementation_memory else {
+            if !self.memory_config.implementation_memory_enabled {
+                session.record(
+                    "memory_admin/implementation_memory/store",
+                    "skipped",
+                    None,
+                    None,
+                    Some("reason=implementation_memory_disabled".to_owned()),
+                    None,
+                    None,
+                );
+                return Ok(());
+            }
             bail!("implementation_memory is unavailable");
         };
         memory.store_success(spec, source, tests, session).await
@@ -1273,6 +1292,44 @@ mod tests {
         assert_eq!(sql_string("ta-lib/rsi's"), "'ta-lib/rsi''s'");
     }
 
+    #[tokio::test]
+    async fn disabled_implementation_memory_skips_retrieval_and_storage() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let config = MemoryConfig {
+            embedding_endpoint: "http://localhost".to_owned(),
+            embedding_model_id: "test-model".to_owned(),
+            embedding_model_revision: "test-revision".to_owned(),
+            embedding_dimensions: 3,
+            embedding_timeout_seconds: 1,
+            database_path: root.path().join("knowledge.lancedb"),
+            implementation_memory_database_path: root.path().join("implementation_memory.lancedb"),
+            implementation_memory_enabled: false,
+        };
+        let embeddings = EmbeddingClient::new(config.clone(), "test-api-key".to_owned())?;
+        let admin = MemoryAdmin {
+            table: None,
+            embeddings,
+            memory_config: config.clone(),
+            source_root: root.path().to_owned(),
+            retrieval_enabled: AtomicBool::new(true),
+            implementation_memory: None,
+        };
+        let session = SessionLogger::new();
+
+        assert!(
+            admin
+                .retrieve_implementation(&test_spec(), &session)
+                .await?
+                .is_none()
+        );
+        admin
+            .store_successful_implementation(&test_spec(), "source", "tests", &session)
+            .await?;
+        assert!(!config.implementation_memory_database_path.exists());
+
+        Ok(())
+    }
+
     #[test]
     fn scan_hashes_recursive_typescript_sources_but_ignores_package_metadata() {
         let root = tempfile::tempdir().unwrap();
@@ -1368,6 +1425,7 @@ mod tests {
             embedding_timeout_seconds: 5,
             database_path: root.path().join("knowledge.lancedb"),
             implementation_memory_database_path: root.path().join("implementation_memory.lancedb"),
+            implementation_memory_enabled: true,
         };
         let embeddings = EmbeddingClient::new(config.clone(), "test-api-key".to_owned())?;
         let connection = lancedb::connect(&config.database_path.to_string_lossy())

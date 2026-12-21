@@ -110,6 +110,40 @@ async fn run(
 ) -> Result<workflow::RunOutcome> {
     let started = Instant::now();
     session.record("request", "started", None, None, None, None, None);
+    session.record("configuration", "started", None, None, None, None, None);
+    let config = match config::Config::from_env() {
+        Ok(config) => {
+            let summary = format!(
+                "{}\n{}",
+                config.summary(),
+                connectors::chat_configuration_summary()
+            );
+            eprintln!("[indicator-agent] current agent configuration:\n{summary}");
+            session.record(
+                "configuration",
+                "completed",
+                None,
+                None,
+                Some(summary),
+                None,
+                None,
+            );
+            config
+        }
+        Err(error) => {
+            session.record(
+                "configuration",
+                "failed",
+                None,
+                None,
+                None,
+                None,
+                Some(format!("{error:#}")),
+            );
+            return Err(error);
+        }
+    };
+
     let prompt = match prompt_override {
         Some(prompt) => prompt,
         None => {
@@ -145,42 +179,6 @@ async fn run(
         prompt.chars().count()
     );
 
-    session.record("configuration", "started", None, None, None, None, None);
-    let config = match config::Config::from_env() {
-        Ok(config) => {
-            session.record(
-                "configuration",
-                "completed",
-                None,
-                None,
-                Some(format!(
-                    "output_dir={}, save_spec={}",
-                    config.output_dir.display(),
-                    config.debug_save_spec
-                )),
-                None,
-                None,
-            );
-            config
-        }
-        Err(error) => {
-            session.record(
-                "configuration",
-                "failed",
-                None,
-                None,
-                None,
-                None,
-                Some(format!("{error:#}")),
-            );
-            return Err(error);
-        }
-    };
-    eprintln!(
-        "[indicator-agent] configuration loaded (output_dir={}, save_spec={})",
-        config.output_dir.display(),
-        config.debug_save_spec
-    );
     let output_dir = if is_ui_request {
         session.prepare_indicator_output_dir()?
     } else {
@@ -224,9 +222,10 @@ async fn run(
         None,
         None,
         Some(format!(
-            "knowledge_database={}, implementation_memory_database={}, embedding_model={}, dimensions={}",
+            "knowledge_database={}, implementation_memory_database={}, implementation_memory_enabled={}, embedding_model={}, dimensions={}",
             config.memory.database_path.display(),
             config.memory.implementation_memory_database_path.display(),
+            config.memory.implementation_memory_enabled,
             config.memory.embedding_model_id,
             config.memory.embedding_dimensions
         )),

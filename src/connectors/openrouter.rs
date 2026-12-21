@@ -6,7 +6,7 @@ use std::{env, time::Duration};
 use super::{ChatRequest, env_string};
 
 const DEFAULT_CHAT_ENDPOINT: &str = "https://openrouter.ai/api/v1/chat/completions";
-const DEFAULT_CHAT_MODEL: &str = "deepseek/deepseek-v4.1-flash-1214";
+pub(super) const DEFAULT_CHAT_MODEL: &str = "deepseek/deepseek-v4.1-flash-1214";
 
 #[derive(Clone)]
 pub(super) struct Connector {

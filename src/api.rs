@@ -74,6 +74,15 @@ struct GenerateResponse {
 
 pub(crate) async fn serve() -> Result<()> {
     let config = Config::from_env().context("could not load agent configuration")?;
+    let summary = format!(
+        "{}\n{}",
+        config.summary(),
+        crate::connectors::chat_configuration_summary()
+    );
+    eprintln!(
+        "[indicator-agent] current agent configuration:\n{}",
+        summary
+    );
     let repo_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     let output_dir = if config.output_dir.is_absolute() {
         config.output_dir.clone()

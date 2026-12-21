@@ -92,23 +92,61 @@ pub(crate) struct ChatMessage<'a> {
     pub(crate) content: &'a str,
 }
 
+pub(crate) fn chat_configuration_summary() -> String {
+    match configured_chat_provider_and_model() {
+        Ok((provider, model)) => {
+            format!("  - chat_provider: {provider}\n  - chat_model: {model}")
+        }
+        Err(error) => format!(
+            "  - chat_provider: unavailable\n  - chat_model: unavailable\n  - chat_configuration_error: {error:#}"
+        ),
+    }
+}
+
+fn configured_chat_provider_and_model() -> Result<(&'static str, String)> {
+    let provider_name = env_string("INDICATOR_AGENT_PROVIDER", "opencode")?;
+    let generic_model = optional_env("INDICATOR_AGENT_MODEL")?;
+    match provider_name.trim().to_ascii_lowercase().as_str() {
+        "opencode" => Ok((
+            "OpenCode",
+            match generic_model {
+                Some(model) => model,
+                None => env_string(
+                    "INDICATOR_AGENT_OPENCODE_MODEL",
+                    opencode::DEFAULT_CHAT_MODEL,
+                )?,
+            },
+        )),
+        "openrouter" => Ok((
+            "OpenRouter",
+            match generic_model {
+                Some(model) => model,
+                None => env_string(
+                    "INDICATOR_AGENT_OPENROUTER_MODEL",
+                    openrouter::DEFAULT_CHAT_MODEL,
+                )?,
+            },
+        )),
+        _ => bail!(
+            "INDICATOR_AGENT_PROVIDER must be opencode or openrouter (received: {provider_name})"
+        ),
+    }
+}
+
 impl AiClient {
     pub(crate) fn from_env() -> Result<Self> {
-        let provider_name = env_string("INDICATOR_AGENT_PROVIDER", "opencode")?;
+        let (provider_name, model) = configured_chat_provider_and_model()?;
         let endpoint = optional_env("INDICATOR_AGENT_ENDPOINT")?;
-        let model = optional_env("INDICATOR_AGENT_MODEL")?;
-        let provider = match provider_name.trim().to_ascii_lowercase().as_str() {
-            "opencode" => ChatProvider::OpenCode(opencode::Connector::from_env(
+        let provider = match provider_name {
+            "OpenCode" => ChatProvider::OpenCode(opencode::Connector::from_env(
                 endpoint.as_deref(),
-                model.as_deref(),
+                Some(&model),
             )?),
-            "openrouter" => ChatProvider::OpenRouter(openrouter::Connector::from_env(
+            "OpenRouter" => ChatProvider::OpenRouter(openrouter::Connector::from_env(
                 endpoint.as_deref(),
-                model.as_deref(),
+                Some(&model),
             )?),
-            _ => bail!(
-                "INDICATOR_AGENT_PROVIDER must be opencode or openrouter (received: {provider_name})"
-            ),
+            _ => unreachable!("configured_chat_provider_and_model validates the provider"),
         };
         eprintln!(
             "[indicator-agent] {} configured (model={})",
