@@ -87,6 +87,7 @@ sus instrucciones. Devuelve solo JSON.
 pub(crate) enum BuildResult {
     Passed {
         source: String,
+        javascript: String,
         tests: String,
         package_json: String,
         attempts: usize,
@@ -99,6 +100,7 @@ pub(crate) enum BuildResult {
 
 pub(crate) struct ArtifactPaths {
     pub(crate) source: PathBuf,
+    pub(crate) javascript: PathBuf,
     pub(crate) tests: PathBuf,
     pub(crate) index: PathBuf,
 }
@@ -222,13 +224,14 @@ pub(crate) async fn build_and_test(
             }
         };
         match test_result {
-            Ok(()) => {
+            Ok(javascript) => {
                 eprintln!(
                     "[indicator-agent] specBuilder attempt {attempt}/{MAX_ATTEMPTS} passed (elapsed={:.1}s)",
                     attempt_started.elapsed().as_secs_f64()
                 );
                 return Ok(BuildResult::Passed {
                     source,
+                    javascript,
                     tests,
                     package_json: package_json(),
                     attempts: attempt,
@@ -774,7 +777,7 @@ fn contains_forbidden_identifier(source: &str) -> bool {
     forbidden.iter().any(|token| words.contains(token))
 }
 
-async fn run_validation(source: &str, tests: &str, module_name: &str) -> Result<(), String> {
+async fn run_validation(source: &str, tests: &str, module_name: &str) -> Result<String, String> {
     let workspace = tempfile::tempdir().map_err(|error| error.to_string())?;
     eprintln!(
         "[indicator-agent] validation workspace created: {}",
@@ -847,7 +850,13 @@ async fn run_validation(source: &str, tests: &str, module_name: &str) -> Result<
         ));
     }
     eprintln!("[indicator-agent] fast-check properties passed");
-    Ok(())
+    fs::read_to_string(
+        workspace
+            .path()
+            .join("dist")
+            .join(format!("{module_name}.js")),
+    )
+    .map_err(|error| format!("no se pudo leer el JavaScript compilado: {error}"))
 }
 
 struct CommandOutput {
@@ -962,6 +971,7 @@ pub(crate) fn save_artifacts(
     output_dir: &Path,
     indicator_name: &str,
     source: &str,
+    javascript: &str,
     tests: &str,
     package_json: &str,
     index_html: &str,
@@ -972,6 +982,7 @@ pub(crate) fn save_artifacts(
         .with_context(|| format!("no se pudo crear {}", output_dir.display()))?;
     let artifacts = [
         (format!("{name}.ts"), source),
+        (format!("{name}.js"), javascript),
         (format!("{name}.test.ts"), tests),
         ("package.json".to_owned(), package_json),
         ("tsconfig.json".to_owned(), &tsconfig_json()),
@@ -1005,8 +1016,9 @@ pub(crate) fn save_artifacts(
     );
     Ok(ArtifactPaths {
         source: targets[0].clone(),
-        tests: targets[1].clone(),
-        index: targets[4].clone(),
+        tests: targets[2].clone(),
+        javascript: targets[1].clone(),
+        index: targets[5].clone(),
     })
 }
 
@@ -1353,12 +1365,14 @@ import { calculate } from "node:fs";
             output.path(),
             "SimpleAverage",
             "export const calculate = () => [];",
+            "export const calculate = () => [];",
             "test source",
             &package_json(),
             "<html>preview</html>",
         )
         .unwrap();
         assert!(paths.source.is_file());
+        assert!(paths.javascript.is_file());
         assert!(paths.tests.is_file());
         assert!(paths.index.is_file());
         assert!(
@@ -1373,6 +1387,7 @@ import { calculate } from "node:fs";
             output.path(),
             "SimpleAverage",
             "replacement source",
+            "replacement javascript",
             "replacement tests",
             "replacement package",
             "<html>replacement preview</html>",
@@ -1381,6 +1396,10 @@ import { calculate } from "node:fs";
         assert_eq!(
             fs::read_to_string(replacement.source).unwrap(),
             "replacement source"
+        );
+        assert_eq!(
+            fs::read_to_string(replacement.javascript).unwrap(),
+            "replacement javascript"
         );
         assert_eq!(
             fs::read_to_string(replacement.tests).unwrap(),
@@ -1399,6 +1418,7 @@ import { calculate } from "node:fs";
                 output.path(),
                 "RelativeStrength",
                 "source",
+                "javascript",
                 "tests",
                 &package_json(),
                 "<html>preview</html>",

@@ -71,7 +71,8 @@ Los indicadores deben exportar `calculate(input)` y devolver una serie de
 números o `null` (por ejemplo, para el periodo de calentamiento). Los archivos
 aprobados se guardan en `generated_indicators/` (o en el directorio indicado
 por `INDICATOR_AGENT_OUTPUT_DIR`), cada indicador en su propia carpeta con el
-código, los tests, un `package.json` y un `index.html` de vista previa. Después
+el código TypeScript y su compilación JavaScript, los tests, un `package.json` y
+un `index.html` de vista previa. Después
 de `specBuilder`, `visualBuilder` genera la página y configura una visualización
 de serie escalar con `open-charts`; usa datos OHLCV sintéticos alineados y un
 panel/escala independiente para no deformar indicadores con rangos distintos.

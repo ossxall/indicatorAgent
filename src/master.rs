@@ -15,6 +15,7 @@ pub(crate) enum RunOutcome {
     },
     Created {
         source_path: std::path::PathBuf,
+        javascript_path: std::path::PathBuf,
         test_path: std::path::PathBuf,
         index_path: std::path::PathBuf,
         attempts: usize,
@@ -71,6 +72,7 @@ pub(crate) async fn run(
             match spec_builder::build_and_test(llm, &spec).await? {
                 BuildResult::Passed {
                     source,
+                    javascript,
                     tests,
                     package_json,
                     attempts,
@@ -87,6 +89,7 @@ pub(crate) async fn run(
                         output_dir,
                         &spec.name,
                         &source,
+                        &javascript,
                         &tests,
                         &package_json,
                         &index_html,
@@ -100,6 +103,7 @@ pub(crate) async fn run(
                     );
                     Ok(RunOutcome::Created {
                         source_path: paths.source,
+                        javascript_path: paths.javascript,
                         test_path: paths.tests,
                         index_path: paths.index,
                         attempts,

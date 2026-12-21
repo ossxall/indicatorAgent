@@ -64,8 +64,8 @@ fn fallback_style() -> VisualStyle {
 }
 
 /// Chooses a safe chart style and creates a local preview page for the
-/// validated scalar indicator. The generated page imports the Open Charts
-/// source through the repository's Vite preview server.
+/// validated scalar indicator. The page imports compiled JavaScript modules
+/// so static servers do not need to understand TypeScript MIME types.
 pub(crate) async fn build_index_html(llm: &LlmClient, spec: &IndicatorSpec) -> String {
     let style = match llm
         .complete(
@@ -117,7 +117,6 @@ fn render_index_html(spec: &IndicatorSpec, style: VisualStyle) -> String {
         "kind": style.kind,
         "color": style.color,
         "lineWidth": style.line_width,
-        "baseValue": 0,
     });
     let visual = json_for_script(&visual);
 
@@ -151,9 +150,12 @@ fn render_index_html(spec: &IndicatorSpec, style: VisualStyle) -> String {
     </header>
     <main id="chart" aria-label="Gráfica del indicador"></main>
     <pre id="error" role="alert"></pre>
+    <script type="importmap">
+      {{"imports":{{"zod":"./node_modules/zod/index.js"}}}}
+    </script>
     <script type="module">
-      import {{ createChart, createIndicatorSeries }} from "/open-charts/src/index.ts";
-      import {{ calculate }} from "./{module_name}.ts";
+      import {{ createChart, createIndicatorSeries }} from "/open-charts/dist/index.js";
+      import {{ calculate }} from "./{module_name}.js";
 
       const SPEC = {metadata};
       const VISUAL = {visual};
@@ -327,9 +329,12 @@ mod tests {
     fn creates_a_generic_preview_page_for_the_indicator_contract() {
         let html = render_index_html(&spec(), fallback_style());
 
-        assert!(html.contains("/open-charts/src/index.ts"));
+        assert!(html.contains("/open-charts/dist/index.js"));
         assert!(html.contains("createIndicatorSeries"));
-        assert!(html.contains("./simple_average.ts"));
+        assert!(html.contains("./simple_average.js"));
+        assert!(html.contains("./node_modules/zod/index.js"));
+        assert!(!html.contains(".ts\""));
+        assert!(!html.contains("\"baseValue\""));
         assert!(html.contains("calculate(input, options)"));
         assert!(html.contains("SPEC.inputs.map"));
         assert!(html.contains("SPEC.parameters.map"));
