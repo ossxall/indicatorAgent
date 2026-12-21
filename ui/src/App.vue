@@ -376,30 +376,6 @@ function startNewChat() {
       </aside>
 
       <main class="flex min-h-screen min-w-0 flex-1 flex-col">
-        <header class="flex h-[72px] shrink-0 items-center justify-between border-b border-[#20283a] bg-[#0c1019]/80 px-5 sm:px-8">
-          <div class="flex items-center gap-3">
-            <div class="flex size-9 items-center justify-center rounded-xl bg-[#14223b] text-[#a7c7ff] md:hidden">
-              <UIcon name="i-lucide-chart-no-axes-combined" class="size-[18px]" />
-            </div>
-            <div>
-              <h1 class="text-sm font-semibold tracking-tight">AI Assistant</h1>
-              <p class="mt-0.5 text-xs text-[#858ea3]">Ask questions about your indicators</p>
-            </div>
-          </div>
-          <UBadge color="info" variant="subtle" class="gap-1.5 rounded-full px-2.5 py-1">
-            <span class="size-1.5 rounded-full bg-[#60a5fa]"></span>
-            Ready
-          </UBadge>
-          <UButton
-            class="md:hidden"
-            color="neutral"
-            variant="ghost"
-            icon="i-lucide-plus"
-            aria-label="Start a new chat"
-            @click="startNewChat"
-          />
-        </header>
-
         <div v-if="savedChats.length" class="border-b border-[#20283a] px-4 py-2 md:hidden">
           <USelect
             v-model="activeChatId"
@@ -419,11 +395,6 @@ function startNewChat() {
           aria-label="Chat conversation"
         >
           <div v-if="messages.length" class="mx-auto w-full max-w-[760px] flex-1 py-8 sm:py-12">
-            <div class="mb-8 flex items-center gap-3">
-              <div class="h-px flex-1 bg-[#252d40]"></div>
-              <span class="text-[11px] font-medium uppercase tracking-[0.12em] text-[#858ea3]">Conversation</span>
-              <div class="h-px flex-1 bg-[#252d40]"></div>
-            </div>
             <div v-for="message in messages" :key="message.id" class="mb-6">
               <UChatMessage
                 :id="String(message.id)"
