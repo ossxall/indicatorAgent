@@ -8,7 +8,7 @@ use std::{
 };
 
 const DEFAULT_ENDPOINT: &str = "https://opencode.ai/inference/openai/v1/chat/completions";
-const DEFAULT_MODEL: &str = "deepseek-v4.1-flash";
+const DEFAULT_MODEL: &str = "gpt-6-luna";
 const MAX_RESPONSE_BYTES: usize = 1_048_576;
 const DEFAULT_REASONING_MAX_TOKENS: u32 = 4_096;
 const RETRY_REASONING_MAX_TOKENS: u32 = 1_024;
@@ -35,7 +35,8 @@ struct ChatRequest<'a> {
     messages: [ChatMessage<'a>; 2],
     temperature: f32,
     max_tokens: u32,
-    reasoning_max_tokens: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reasoning_max_tokens: Option<u32>,
 }
 
 #[derive(Serialize)]
@@ -72,9 +73,13 @@ impl LlmClient {
 
     pub(crate) async fn complete(&self, phase: &str, system: &str, user: &str) -> Result<String> {
         let started = Instant::now();
-        let reasoning_max_tokens = reasoning_budget(phase);
+        let reasoning_max_tokens = reasoning_budget_for_model(&self.model, phase);
+        let reasoning_max_tokens_label = reasoning_max_tokens.map_or_else(
+            || "not sent".to_owned(),
+            |max_tokens| max_tokens.to_string(),
+        );
         eprintln!(
-            "[indicator-agent] OpenCode request started: {phase} (model={}, system_prompt={} characters, user_prompt={} characters, reasoning_max_tokens={reasoning_max_tokens})",
+            "[indicator-agent] OpenCode request started: {phase} (model={}, system_prompt={} characters, user_prompt={} characters, reasoning_max_tokens={reasoning_max_tokens_label})",
             self.model,
             system.chars().count(),
             user.chars().count()
@@ -118,11 +123,12 @@ impl LlmClient {
             })?;
         let status = response.status();
         if !status.is_success() {
+            let diagnostic = describe_http_error_body(&mut response).await;
             eprintln!(
-                "[indicator-agent] OpenCode request failed: {phase} (HTTP {status}, {:.1}s)",
-                started.elapsed().as_secs_f64()
+                "[indicator-agent] OpenCode request failed: {phase} (HTTP {status}, {:.1}s, {diagnostic})",
+                started.elapsed().as_secs_f64(),
             );
-            bail!("el proveedor IA respondió con HTTP {status}");
+            bail!("el proveedor IA respondió con HTTP {status}: {diagnostic}");
         }
         eprintln!(
             "[indicator-agent] OpenCode response headers received: {phase} (HTTP {status}, content_length={:?})",
@@ -221,6 +227,31 @@ impl LlmClient {
     }
 }
 
+async fn describe_http_error_body(response: &mut reqwest::Response) -> String {
+    const MAX_ERROR_BODY_BYTES: usize = 8_192;
+
+    let mut bytes = Vec::new();
+    while bytes.len() < MAX_ERROR_BODY_BYTES {
+        match response.chunk().await {
+            Ok(Some(chunk)) => {
+                let remaining = MAX_ERROR_BODY_BYTES - bytes.len();
+                let length = chunk.len().min(remaining);
+                bytes.extend_from_slice(&chunk[..length]);
+                if length < chunk.len() {
+                    break;
+                }
+            }
+            Ok(None) => break,
+            Err(_) => return "no se pudo leer el detalle del error".to_owned(),
+        }
+    }
+
+    let Ok(body) = serde_json::from_slice::<Value>(&bytes) else {
+        return "el proveedor no devolvió un error JSON legible".to_owned();
+    };
+    describe_http_error(&body)
+}
+
 fn describe_usage(response: &Value) -> String {
     let Some(usage) = response.get("usage") else {
         return "missing".to_owned();
@@ -280,6 +311,14 @@ fn reasoning_budget(phase: &str) -> u32 {
         RETRY_REASONING_MAX_TOKENS
     } else {
         DEFAULT_REASONING_MAX_TOKENS
+    }
+}
+
+fn reasoning_budget_for_model(model: &str, phase: &str) -> Option<u32> {
+    if model.starts_with("gpt-") {
+        None
+    } else {
+        Some(reasoning_budget(phase))
     }
 }
 
@@ -456,6 +495,37 @@ mod tests {
     }
 
     #[test]
+    fn reasoning_token_limit_is_omitted_for_gpt_models() {
+        assert_eq!(
+            reasoning_budget_for_model("gpt-6-luna", "Interpreter"),
+            None
+        );
+        assert_eq!(
+            reasoning_budget_for_model("deepseek-v4.1-flash", "Interpreter"),
+            Some(DEFAULT_REASONING_MAX_TOKENS)
+        );
+
+        let request = ChatRequest {
+            model: "gpt-6-luna",
+            messages: [
+                ChatMessage {
+                    role: "system",
+                    content: "system",
+                },
+                ChatMessage {
+                    role: "user",
+                    content: "user",
+                },
+            ],
+            temperature: 0.1,
+            max_tokens: 8192,
+            reasoning_max_tokens: None,
+        };
+        let serialized = serde_json::to_value(request).unwrap();
+        assert!(serialized.get("reasoning_max_tokens").is_none());
+    }
+
+    #[test]
     fn usage_diagnostic_reports_token_counts_without_other_response_data() {
         let response = json!({
             "usage": {
@@ -470,6 +540,20 @@ mod tests {
             "prompt_tokens=123,completion_tokens=456,total_tokens=579,reasoning_tokens=300"
         );
         assert_eq!(describe_usage(&json!({})), "missing");
+    }
+
+    #[test]
+    fn http_error_diagnostic_extracts_only_bounded_provider_details() {
+        let body = json!({
+            "error": {
+                "code": "invalid_request",
+                "message": "Unsupported request parameter"
+            }
+        });
+        let diagnostic = describe_http_error(&body);
+        assert!(diagnostic.contains("invalid_request"));
+        assert!(diagnostic.contains("Unsupported request parameter"));
+        assert!(!diagnostic.contains("private prompt"));
     }
 
     #[test]
@@ -494,4 +578,21 @@ mod tests {
         assert!(diagnostic.contains("reasoning_content=string(17 chars)"));
         assert!(!diagnostic.contains("private reasoning"));
     }
+}
+
+fn describe_http_error(body: &Value) -> String {
+    let error = body.get("error");
+    let code = error.and_then(|error| error.get("code")).map_or_else(
+        || "desconocido".to_owned(),
+        |value| value_label(Some(value)),
+    );
+    let message = error
+        .and_then(|error| error.get("message"))
+        .or_else(|| body.get("message"))
+        .map_or_else(
+            || "sin mensaje".to_owned(),
+            |value| value_excerpt(Some(value)),
+        );
+
+    format!("provider_error=(code={code}, message={message})")
 }

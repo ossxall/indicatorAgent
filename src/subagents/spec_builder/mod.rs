@@ -49,6 +49,8 @@ la especificación JSON. Devuelve un solo módulo TypeScript, sin Markdown.
   conforme a `typescript_types.output`.
 - Al inicio de `calculate`, parsea `input` en `parsedInput` y `options ?? {}` en
   `parsedOptions`. Usa solo los valores parseados. No repitas ni debilites Zod.
+- En los reintentos, corrige cada requisito concreto indicado por la validación
+  estática; no cambies el contrato para evitar cumplirlo.
 - Respeta la fórmula, parámetros, defaults y límites del contrato. Rechaza con
   error descriptivo longitudes incompatibles. Devuelve [] para entrada vacía;
   conserva la longitud y alineación. Usa null para calentamiento, muestras no
@@ -251,6 +253,15 @@ pub(crate) async fn build_and_test(
                     Some(&source),
                     Some(&tests),
                 );
+                if attempt < MAX_ATTEMPTS && diagnostics.starts_with("validación estática:") {
+                    eprintln!(
+                        "[indicator-agent] static contract failure; retrying code generation without revising the specification"
+                    );
+                    cached_source = None;
+                    previous_failure_context = failure_context;
+                    log_retry_context(attempt + 1, &previous_failure_context, true, true);
+                    continue;
+                }
                 if attempt < MAX_ATTEMPTS
                     && !attempted_test_repair_for_source
                     && is_test_code_failure(&diagnostics, &module_name, &spec)
@@ -504,27 +515,68 @@ fn validate_generated_files(
     let compact_input_type = compact_code(&spec.typescript_types.input);
     let compact_options_type = compact_code(&spec.typescript_types.options);
     let compact_output_type = compact_code(&spec.typescript_types.output);
-    if !source.contains("export type IndicatorInput")
-        || !source.contains("export function calculate")
-        || !compact_source.contains(&format!("exporttypeIndicatorInput={compact_input_type};"))
-        || !compact_source.contains(&format!(
-            "exporttypeIndicatorOptions={compact_options_type};"
-        ))
-        || !compact_source.contains(&format!(
-            "calculate(input:IndicatorInput,options?:IndicatorOptions):{compact_output_type}"
-        ))
-        || !compact_source.contains(&format!(
-            "exportconstIndicatorInputSchema={compact_input_schema};"
-        ))
-        || !compact_source.contains(&format!(
-            "exportconstIndicatorOptionsSchema={compact_options_schema};"
-        ))
-        || !compact_source.contains("IndicatorInputSchema.parse(input)")
-        || !compact_source.contains("IndicatorOptionsSchema.parse(options??{})")
-        || !compact_source.contains("parsedInput.")
-        || (!spec.parameters.is_empty() && !compact_source.contains("parsedOptions."))
-    {
-        bail!("el código no cumple el contrato calculate/input/opciones con Zod");
+    let mut missing_contract = Vec::new();
+    if !source.contains("export type IndicatorInput") {
+        missing_contract.push("declaración export type IndicatorInput".to_owned());
+    }
+    if !source.contains("export function calculate") {
+        missing_contract.push("declaración export function calculate".to_owned());
+    }
+    if !compact_source.contains(&format!("exporttypeIndicatorInput={compact_input_type};")) {
+        missing_contract.push(format!(
+            "tipo IndicatorInput = {}",
+            spec.typescript_types.input
+        ));
+    }
+    if !compact_source.contains(&format!(
+        "exporttypeIndicatorOptions={compact_options_type};"
+    )) {
+        missing_contract.push(format!(
+            "tipo IndicatorOptions = {}",
+            spec.typescript_types.options
+        ));
+    }
+    if !compact_source.contains(&format!(
+        "calculate(input:IndicatorInput,options?:IndicatorOptions):{compact_output_type}"
+    )) {
+        missing_contract.push(format!(
+            "firma calculate(input: IndicatorInput, options?: IndicatorOptions): {}",
+            spec.typescript_types.output
+        ));
+    }
+    if !compact_source.contains(&format!(
+        "exportconstIndicatorInputSchema={compact_input_schema};"
+    )) {
+        missing_contract.push(format!(
+            "esquema IndicatorInputSchema = {}",
+            spec.zod_schemas.input
+        ));
+    }
+    if !compact_source.contains(&format!(
+        "exportconstIndicatorOptionsSchema={compact_options_schema};"
+    )) {
+        missing_contract.push(format!(
+            "esquema IndicatorOptionsSchema = {}",
+            spec.zod_schemas.options
+        ));
+    }
+    if !compact_source.contains("IndicatorInputSchema.parse(input)") {
+        missing_contract.push("parse de input en IndicatorInputSchema".to_owned());
+    }
+    if !compact_source.contains("IndicatorOptionsSchema.parse(options??{})") {
+        missing_contract.push("parse de options ?? {} en IndicatorOptionsSchema".to_owned());
+    }
+    if !compact_source.contains("parsedInput.") {
+        missing_contract.push("uso de los valores parseados parsedInput".to_owned());
+    }
+    if !spec.parameters.is_empty() && !compact_source.contains("parsedOptions.") {
+        missing_contract.push("uso de los valores parseados parsedOptions".to_owned());
+    }
+    if !missing_contract.is_empty() {
+        bail!(
+            "el código no cumple el contrato calculate/input/opciones con Zod; requisitos incumplidos: {}",
+            missing_contract.join("; ")
+        );
     }
     Ok(())
 }
@@ -1218,6 +1270,27 @@ mod tests {
             validate_generated_files(source, &generated_tests, "simple_average", &specification)
                 .is_err()
         );
+    }
+
+    #[test]
+    fn static_contract_diagnostic_identifies_missing_requirements() {
+        let specification = spec();
+        let tests = append_mandatory_range_test(
+            &generate_tests("simple_average", &specification),
+            "simple_average",
+            &specification,
+        );
+        let source = r#"import { z } from "zod";
+export function calculate(input) { return []; }"#;
+
+        let error = validate_generated_files(source, &tests, "simple_average", &specification)
+            .unwrap_err()
+            .to_string();
+
+        assert!(error.contains("tipo IndicatorInput"));
+        assert!(error.contains("esquema IndicatorInputSchema"));
+        assert!(error.contains("parse de input"));
+        assert!(error.contains("uso de los valores parseados parsedOptions"));
     }
 
     #[test]
