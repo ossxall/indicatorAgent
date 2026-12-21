@@ -11,7 +11,7 @@ use std::{
 };
 
 static NEXT_SESSION: AtomicU64 = AtomicU64::new(0);
-const TIMELINE_HTML: &[u8] = include_bytes!("ui/timeline.html");
+const TIMELINE_HTML: &[u8] = include_bytes!("ui/report.html");
 const SESSION_SNAPSHOT_PLACEHOLDER: &str =
     r#"<script id="session-snapshot" type="application/json"></script>"#;
 
