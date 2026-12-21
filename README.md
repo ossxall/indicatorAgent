@@ -103,20 +103,24 @@ diagnósticos acotados cuando falla una prueba. No imprime la clave de API ni el
 contenido completo de los prompts o respuestas del modelo.
 
 Cada ejecución recibe un `session_id`. Al terminar, guarda todos sus eventos en
-un único archivo `sessions/<session_id>/session.json`, tanto si finaliza con
-éxito como si es rechazada o falla. El archivo incluye el prompt, los outputs
-generados por cada etapa y los diagnósticos completos; no incluye la clave de
-API. También registra el recorrido de `memory_admin`: escaneo, archivos
+`sessions/<session_id>/session.json` y una copia de `src/ui/timeline.html` como
+`sessions/<session_id>/timeline.html`, tanto si finaliza con éxito como si es
+rechazada o falla. El archivo de sesión incluye el prompt, los outputs generados
+por cada etapa y los diagnósticos completos; no incluye la clave de API. También
+registra el recorrido de `memory_admin`: escaneo, archivos
 actualizados/sin cambios/eliminados, lotes y resultado de embeddings, y búsqueda
 con duración, cantidad y rutas de los fragmentos. No guarda el contenido fuente
-ni los vectores en esos eventos. El directorio y el archivo se crean con permisos
-privados en sistemas Unix, y `sessions/` está excluido de Git. Los eventos se
-mantienen en memoria y se persisten al final del flujo.
+ni los vectores en esos eventos. El directorio y sus archivos se crean con
+permisos privados en sistemas Unix, y `sessions/` está excluido de Git. Los
+eventos se mantienen en memoria y se persisten al final del flujo.
 
 Durante la ejecución, el agente inicia una interfaz web local para observar la
 sesión en tiempo real. Abre `http://127.0.0.1:4173/`; se puede cambiar el puerto
 con `INDICATOR_AGENT_WEB_PORT`. El servidor solo escucha en loopback y se cierra
-al finalizar la sesión.
+al finalizar la sesión. Para consultar una sesión guardada sin iniciar el
+servidor, abre `sessions/<session_id>/timeline.html` en el navegador. Al
+guardarlo, se genera con una copia embebida de los datos de `session.json`, así
+que el timeline se muestra directamente, sin servidor ni selector de archivos.
 
 ## Uso
 

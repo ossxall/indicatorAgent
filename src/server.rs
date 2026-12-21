@@ -213,7 +213,9 @@ mod tests {
             .unwrap();
         assert_eq!(response.status(), StatusCode::OK);
         let html = to_bytes(response.into_body(), usize::MAX).await.unwrap();
-        assert!(String::from_utf8_lossy(&html).contains("Live execution timeline"));
+        let html = String::from_utf8_lossy(&html);
+        assert!(html.contains("Live execution timeline"));
+        assert!(html.contains("Abrir session.json"));
 
         let response = app
             .oneshot(

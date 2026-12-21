@@ -12,6 +12,9 @@ use std::{
 use tokio::sync::broadcast;
 
 static NEXT_SESSION: AtomicU64 = AtomicU64::new(0);
+const TIMELINE_HTML: &[u8] = include_bytes!("ui/timeline.html");
+const SESSION_SNAPSHOT_PLACEHOLDER: &str =
+    r#"<script id="session-snapshot" type="application/json"></script>"#;
 
 #[derive(Clone)]
 pub(crate) struct SessionLogger {
@@ -148,6 +151,23 @@ impl SessionLogger {
             let document = self.lock();
             serde_json::to_vec_pretty(&*document).map_err(std::io::Error::other)?
         };
+        let session_json = std::str::from_utf8(&document).map_err(std::io::Error::other)?;
+        // A '<' inside a JSON string could otherwise terminate the HTML script
+        // element early, so escape it before embedding the snapshot.
+        let session_json = session_json.replace('<', "\\u003c");
+        let timeline_template =
+            std::str::from_utf8(TIMELINE_HTML).map_err(std::io::Error::other)?;
+        let (timeline_before, timeline_after) = timeline_template
+            .split_once(SESSION_SNAPSHOT_PLACEHOLDER)
+            .ok_or_else(|| {
+                std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    "timeline is missing its session snapshot placeholder",
+                )
+            })?;
+        let timeline_html = format!(
+            "{timeline_before}<script id=\"session-snapshot\" type=\"application/json\">{session_json}</script>{timeline_after}"
+        );
         let session_dir = sessions_root.join(self.id());
         fs::create_dir_all(&session_dir)?;
 
@@ -169,6 +189,19 @@ impl SessionLogger {
         }
         file.write_all(&document)?;
         file.sync_all()?;
+
+        let timeline_path = session_dir.join("timeline.html");
+        let mut timeline_file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(timeline_path)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            timeline_file.set_permissions(fs::Permissions::from_mode(0o600))?;
+        }
+        timeline_file.write_all(timeline_html.as_bytes())?;
+        timeline_file.sync_all()?;
         Ok(path)
     }
 
@@ -191,7 +224,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn persists_all_events_in_one_session_file() {
+    fn persists_session_events_and_timeline() {
         let root = tempfile::tempdir().unwrap();
         let session = SessionLogger::new();
         let id = session.id();
@@ -201,7 +234,7 @@ mod tests {
             Some(2),
             Some(Duration::from_millis(27)),
             None,
-            Some("complete generated source".to_owned()),
+            Some("complete </script> generated source".to_owned()),
             None,
         );
         session.record(
@@ -220,12 +253,23 @@ mod tests {
 
         assert_eq!(path, root.path().join(id).join("session.json"));
         assert_eq!(saved["status"], "succeeded");
-        assert_eq!(saved["events"][0]["output"], "complete generated source");
+        assert_eq!(
+            saved["events"][0]["output"],
+            "complete </script> generated source"
+        );
         assert_eq!(
             saved["events"][1]["error"],
             "complete compiler diagnostic with context"
         );
-        assert_eq!(fs::read_dir(path.parent().unwrap()).unwrap().count(), 1);
+        let timeline = fs::read_to_string(path.parent().unwrap().join("timeline.html")).unwrap();
+        let (_, embedded_json) = timeline
+            .split_once(r#"<script id="session-snapshot" type="application/json">"#)
+            .unwrap();
+        let (embedded_json, _) = embedded_json.split_once("</script>").unwrap();
+        let embedded: serde_json::Value = serde_json::from_str(embedded_json).unwrap();
+        assert_eq!(embedded, saved);
+        assert!(timeline.contains(r"\u003c/script> generated source"));
+        assert_eq!(fs::read_dir(path.parent().unwrap()).unwrap().count(), 2);
     }
 
     #[test]

@@ -113,7 +113,7 @@
 
       <div class="toolbar">
         <div class="section-title">Ejecución de extremo a extremo</div>
-        <div class="toolbar-right"><span id="axis-duration">Escala relativa</span><button class="fit-button" id="fit-button" type="button">Ajustar</button></div>
+        <div class="toolbar-right"><span id="axis-duration">Escala relativa</span><button class="fit-button" id="session-file-button" type="button">Abrir session.json</button><input id="session-file" type="file" accept=".json,application/json" hidden /><button class="fit-button" id="fit-button" type="button">Ajustar</button></div>
       </div>
 
       <section class="workspace">
@@ -129,15 +129,17 @@
           <div class="detail-body" id="details"><div class="detail-placeholder">Selecciona un tramo o marcador para inspeccionar sus datos.</div></div>
         </aside>
       </section>
-      <div class="footer">Los datos se transmiten desde el proceso local del agente. El timeline se cierra al finalizar la sesión.</div>
+      <div class="footer" id="footer">En modo archivo, abre session.json desde esta página para consultar la sesión sin servidor.</div>
     </main>
 
+    <script id="session-snapshot" type="application/json"></script>
     <script>
       (() => {
         const timelineScroll = document.getElementById("timeline-scroll");
         const details = document.getElementById("details");
         const connection = document.getElementById("connection");
         const connectionLabel = document.getElementById("connection-label");
+        const sessionFile = document.getElementById("session-file");
         const starts = new Set(["started", "attempt_started", "command_started"]);
         const terminals = new Set(["completed", "failed", "rejected", "accepted", "attempt_failed", "attempt_passed", "miss"]);
         const state = { session: null, events: [], finishedAt: null, status: null, selected: null };
@@ -330,47 +332,101 @@
           }
         }
 
+        const embeddedSnapshot = document.getElementById("session-snapshot").textContent.trim();
+        const hasEmbeddedSnapshot = embeddedSnapshot.length > 0;
+        const liveEvents = (hasEmbeddedSnapshot || window.location.protocol === "file:") ? null : new EventSource("/api/events");
+
+        function loadSession(session, sourceName) {
+          if (!session || typeof session !== "object" || !Array.isArray(session.events) || !session.session_id) {
+            throw new Error("El archivo no contiene una sesión válida.");
+          }
+          liveEvents?.close();
+          state.session = session;
+          state.events = session.events;
+          state.finishedAt = session.finished_at_unix_ms;
+          state.status = session.status;
+          connection.className = "connection online";
+          connectionLabel.textContent = "Archivo cargado";
+          document.getElementById("footer").textContent =
+            sourceName === "session.json"
+              ? "Visualizando la copia local de session.json, sin conexión al servidor."
+              : `Visualizando ${sourceName} localmente, sin conexión al servidor.`;
+          render();
+        }
+
         document.getElementById("fit-button").addEventListener("click", () => {
           timelineScroll.scrollTo({ left: 0, behavior: "smooth" });
         });
 
-        const events = new EventSource("/api/events");
-        events.addEventListener("open", () => {
-          connection.className = "connection online";
-          connectionLabel.textContent = "Conectado";
-        });
-        events.addEventListener("error", () => {
-          connection.className = "connection offline";
-          connectionLabel.textContent = "Reconectando";
-        });
-        events.addEventListener("snapshot", message => {
-          state.session = JSON.parse(message.data);
-          state.events = state.session.events ?? [];
-          state.finishedAt = state.session.finished_at_unix_ms;
-          state.status = state.session.status;
-          render();
-          if (state.status) {
-            connectionLabel.textContent = "Sesión finalizada";
-            events.close();
+        document.getElementById("session-file-button").addEventListener("click", () => sessionFile.click());
+        sessionFile.addEventListener("change", async () => {
+          const file = sessionFile.files?.[0];
+          if (!file) return;
+          try {
+            loadSession(JSON.parse(await file.text()), file.name);
+          } catch (error) {
+            connection.className = "connection offline";
+            connectionLabel.textContent = "Archivo inválido";
+            document.getElementById("footer").textContent = error.message;
           }
         });
-        events.addEventListener("update", message => {
-          const update = JSON.parse(message.data);
-          if (update.type === "event") {
-            const incoming = update.data;
-            if (!state.events.some(event => event.sequence === incoming.sequence)) state.events.push(incoming);
-          } else if (update.type === "finished") {
-            state.finishedAt = update.data.finished_at_unix_ms;
-            state.status = update.data.status;
-          }
-          render();
-          if (state.status) {
+
+        if (liveEvents) {
+          document.getElementById("footer").textContent = "Los datos se transmiten desde el proceso local; también puedes abrir un session.json guardado.";
+          liveEvents.addEventListener("open", () => {
             connection.className = "connection online";
-            connectionLabel.textContent = "Sesión finalizada";
-            events.close();
+            connectionLabel.textContent = "Conectado";
+          });
+          liveEvents.addEventListener("error", () => {
+            connection.className = "connection offline";
+            connectionLabel.textContent = "Reconectando";
+          });
+          liveEvents.addEventListener("snapshot", message => {
+            state.session = JSON.parse(message.data);
+            state.events = state.session.events ?? [];
+            state.finishedAt = state.session.finished_at_unix_ms;
+            state.status = state.session.status;
+            render();
+            if (state.status) {
+              connectionLabel.textContent = "Sesión finalizada";
+              liveEvents.close();
+            }
+          });
+          liveEvents.addEventListener("update", message => {
+            const update = JSON.parse(message.data);
+            if (update.type === "event") {
+              const incoming = update.data;
+              if (!state.events.some(event => event.sequence === incoming.sequence)) state.events.push(incoming);
+            } else if (update.type === "finished") {
+              state.finishedAt = update.data.finished_at_unix_ms;
+              state.status = update.data.status;
+            }
+            render();
+            if (state.status) {
+              connection.className = "connection online";
+              connectionLabel.textContent = "Sesión finalizada";
+              liveEvents.close();
+            }
+          });
+        } else {
+          connectionLabel.textContent = "Modo archivo";
+          if (hasEmbeddedSnapshot) {
+            try {
+              loadSession(JSON.parse(embeddedSnapshot), "session.json");
+            } catch (error) {
+              connection.className = "connection offline";
+              connectionLabel.textContent = "Archivo inválido";
+              document.getElementById("footer").textContent = error.message;
+            }
+          } else {
+            document.getElementById("session-id").textContent = "Sin sesión cargada";
+            document.getElementById("status").textContent = "Sin cargar";
+            document.getElementById("timeline").replaceChildren(html("div", "empty", "Selecciona session.json para visualizar la sesión."));
           }
-        });
-        window.setInterval(() => { if (state.session && !state.status) render(); }, 1000);
+        }
+        window.setInterval(() => {
+          if (state.session && !state.status) render();
+        }, 1000);
       })();
     </script>
   </body>
