@@ -114,6 +114,15 @@ ni los vectores en esos eventos. El directorio y sus archivos se crean con
 permisos privados en sistemas Unix, y `sessions/` está excluido de Git. Los
 eventos se mantienen en memoria y se persisten al final del flujo.
 
+Todos los eventos comparten un sobre con `sequence`, `timestamp_unix_ms`,
+`stage` y `event`; los demás campos son atributos JSON abiertos. Para registrar
+atributos nuevos se puede usar `SessionLogger::record_with_fields` sin cambiar
+el esquema del logger ni el reporte. El timeline muestra esos atributos en el
+detalle y no asigna significado especial a nombres concretos de etapas o
+eventos. Los eventos con `elapsed_ms`/`duration_ms` se muestran como tramos; si
+se necesita emparejar inicio y fin, se pueden enviar `span_id` y `phase` con
+los valores `start` y `end`.
+
 No se muestra una interfaz durante la ejecución. Al finalizar, abre
 `sessions/<session_id>/timeline.html` en el navegador para consultar el timeline
 generado con una copia embebida de los datos de `session.json`, sin servidor ni

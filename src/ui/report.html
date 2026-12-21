@@ -15,10 +15,6 @@
         --panel: #12151b;
         --border: #262b34;
         --muted: #858d9b;
-        --green: #4bd6a0;
-        --blue: #70a7ff;
-        --amber: #f0b65b;
-        --red: #ff6d79;
       }
 
       * { box-sizing: border-box; }
@@ -48,18 +44,12 @@
       .axis-label { position: sticky; left: 0; z-index: 5; display: flex; align-items: center; padding: 0 1rem; color: var(--muted); font: 10px ui-monospace, SFMono-Regular, Menlo, monospace; background: #15181e; border-right: 1px solid var(--border); }
       .axis-plot { position: relative; height: 100%; }
       .tick { position: absolute; top: 0; height: 100%; border-left: 1px solid #252a33; color: #7f8794; font: 10px ui-monospace, SFMono-Regular, Menlo, monospace; padding: 7px 0 0 6px; }
-      .group-title { padding: 1rem; color: #929baa; font: 600 10px ui-monospace, SFMono-Regular, Menlo, monospace; letter-spacing: .12em; text-transform: uppercase; border-top: 1px solid #20242c; }
-      .group-title:first-child { border-top: 0; }
       .lane-row { min-height: 4rem; border-top: 1px solid #1e2229; }
       .lane-label { position: sticky; left: 0; z-index: 2; display: flex; align-items: center; gap: .75rem; padding: 0 1rem; color: #c0c6d0; background: #12151b; border-right: 1px solid var(--border); font: 11px ui-monospace, SFMono-Regular, Menlo, monospace; white-space: nowrap; }
       .lane-label::before { content: ""; width: 5px; height: 5px; flex: 0 0 5px; border-radius: 2px; background: #687486; }
       .lane-plot { position: relative; min-height: 4rem; background-image: linear-gradient(to right, #20242c 1px, transparent 1px); background-size: var(--tick-width) 100%; }
       .bar { position: absolute; height: 1rem; min-width: 4px; padding: 0 .5rem; overflow: hidden; border: 1px solid transparent; border-radius: 4px; color: #07120f; font: 600 9px/14px ui-monospace, SFMono-Regular, Menlo, monospace; white-space: nowrap; cursor: pointer; transition: filter .12s, transform .12s; }
       .bar:hover { filter: brightness(1.2); transform: scaleY(1.15); z-index: 3; }
-      .bar.success { background: var(--green); }
-      .bar.running { background: var(--blue); color: #07101f; }
-      .bar.warning { background: var(--amber); color: #171005; }
-      .bar.failure { background: var(--red); color: #1c080b; }
       .bar.neutral { background: #788599; color: #0d1118; }
       .bar.marker { width: 9px !important; height: 9px; min-width: 9px; padding: 0; border-radius: 2px; transform: translateX(-4px) rotate(45deg); }
       .bar.marker:hover { transform: translateX(-4px) rotate(45deg) scale(1.2); }
@@ -113,7 +103,7 @@
       </section>
 
       <div class="toolbar">
-        <div class="section-title">Ejecución de extremo a extremo</div>
+        <div class="section-title">Timeline de eventos</div>
         <div class="toolbar-right"><span id="axis-duration">Escala relativa</span><button class="fit-button" id="session-file-button" type="button">Abrir session.json</button><input id="session-file" type="file" accept=".json,application/json" hidden /><button class="fit-button" id="fit-button" type="button">Ajustar</button></div>
       </div>
 
@@ -143,9 +133,16 @@
         const details = document.getElementById("details");
         const detailCard = document.getElementById("detail-card");
         const sessionFile = document.getElementById("session-file");
-        const starts = new Set(["started", "attempt_started", "command_started"]);
-        const terminals = new Set(["completed", "failed", "rejected", "accepted", "attempt_failed", "attempt_passed", "miss"]);
-        const state = { session: null, events: [], finishedAt: null, status: null, selected: null };
+        const envelopeFields = new Set(["sequence", "timestamp_unix_ms", "stage", "event"]);
+        const state = {
+          session: null,
+          events: [],
+          startedAt: null,
+          finishedAt: null,
+          status: null,
+          sessionId: null,
+          selected: null
+        };
         const html = (tag, className, text) => {
           const element = document.createElement(tag);
           if (className) element.className = className;
@@ -153,65 +150,239 @@
           return element;
         };
 
-        function category(stage) {
-          if (stage.startsWith("llm/")) return "LLM";
-          if (stage.startsWith("memory_admin")) return "Memoria";
-          if (stage.includes("validation")) return "Validación";
-          if (["Interpreter", "specIndicator", "specBuilder", "visualBuilder", "master"].includes(stage)) return "Agentes";
-          if (["request", "input", "configuration"].includes(stage)) return "Ejecución";
-          return "Otros";
+        const isObject = value => value !== null && typeof value === "object" && !Array.isArray(value);
+        const firstValue = (object, keys) => {
+          for (const key of keys) {
+            if (object?.[key] !== undefined && object[key] !== null && object[key] !== "") return [key, object[key]];
+          }
+          return [null, null];
+        };
+
+        function label(value, fallback) {
+          if (value === undefined || value === null || value === "") return fallback;
+          if (typeof value === "string") return value;
+          if (typeof value === "object") return JSON.stringify(value);
+          return String(value);
         }
 
-        function outcome(event) {
-          if (["failed", "rejected", "attempt_failed"].includes(event)) return "failure";
-          if (["attempt_passed", "accepted", "completed", "indexed", "unchanged"].includes(event)) return "success";
-          if (["miss"].includes(event)) return "warning";
-          if (starts.has(event)) return "running";
-          return "neutral";
+        function timestampValue(value, field = "") {
+          if (typeof value === "number" && Number.isFinite(value)) {
+            return field.endsWith("_ms") || Math.abs(value) >= 100_000_000_000 ? value : value * 1000;
+          }
+          if (typeof value !== "string" || value.trim() === "") return null;
+          const numeric = Number(value);
+          if (Number.isFinite(numeric)) {
+            return field.endsWith("_ms") || Math.abs(numeric) >= 100_000_000_000 ? numeric : numeric * 1000;
+          }
+          const parsed = Date.parse(value);
+          return Number.isFinite(parsed) ? parsed : null;
+        }
+
+        function firstTimestamp(object, keys) {
+          const [key, value] = firstValue(object, keys);
+          return key === null ? null : timestampValue(value, key);
+        }
+
+        function durationValue(value, field = "") {
+          if (typeof value === "number" && Number.isFinite(value)) {
+            return field.includes("seconds") ? value * 1000 : Math.max(0, value);
+          }
+          if (typeof value !== "string" || value.trim() === "") return null;
+          const match = value.trim().match(/^([0-9]+(?:\.[0-9]+)?)\s*(ms|milliseconds?|s|seconds?|m|minutes?)?$/i);
+          if (!match) return null;
+          const amount = Number(match[1]);
+          const unit = (match[2] ?? "").toLowerCase();
+          if (unit.startsWith("s") || field.includes("seconds")) return amount * 1000;
+          if (unit === "m" || unit.startsWith("minute")) return amount * 60_000;
+          return Math.max(0, amount);
+        }
+
+        function firstDuration(object) {
+          for (const key of ["elapsed_ms", "duration_ms", "elapsed_seconds", "duration_seconds", "elapsed", "duration"]) {
+            if (object?.[key] === undefined || object[key] === null) continue;
+            const duration = durationValue(object[key], key);
+            if (duration !== null) return duration;
+          }
+          return null;
+        }
+
+        function eventRecords(session) {
+          if (Array.isArray(session)) return session;
+          const containers = [session, session?.session, session?.data].filter(isObject);
+          for (const container of containers) {
+            for (const key of ["events", "logs", "records", "entries"]) {
+              const candidate = container[key];
+              if (Array.isArray(candidate)) return candidate;
+              if (isObject(candidate)) {
+                return Object.entries(candidate).map(([name, value]) =>
+                  isObject(value) ? { event: name, ...value } : { event: name, value }
+                );
+              }
+            }
+          }
+          if (isObject(session) && ["event", "type", "action", "message", "name"].some(key => session[key] != null)) {
+            return [session];
+          }
+          if (isObject(session)) return [{ stage: "session", event: "session data", data: session }];
+          return session == null ? [] : [{ stage: "session", event: "session data", value: session }];
+        }
+
+        function normalizeSession(input) {
+          if (input === null || input === undefined) throw new Error("El archivo JSON está vacío.");
+          const session = input;
+          const metadata = isObject(session)
+            ? { ...session, ...(isObject(session.session) ? session.session : {}) }
+            : {};
+          const records = eventRecords(session);
+          const rawEvents = records.map((value, index) => {
+            const outer = isObject(value) ? value : { value };
+            const raw = isObject(outer.data) ? { ...outer.data, ...outer } : outer;
+            const [sequenceKey, sequenceValue] = firstValue(raw, ["sequence", "index", "order"]);
+            const sequence = Number(sequenceValue);
+            const [, eventValue] = firstValue(raw, ["event", "type", "action", "name", "message"]);
+            const [, stageValue] = firstValue(raw, ["stage", "source", "logger", "agent", "subsystem", "category"]);
+            const ordinaryTimestamp = firstTimestamp(raw, [
+              "timestamp_unix_ms", "timestamp_ms", "timestamp", "time", "ts", "at"
+            ]);
+            const explicitStart = firstTimestamp(raw, [
+              "start_unix_ms", "started_at_unix_ms", "start_time", "started_at", "start"
+            ]);
+            const explicitEnd = firstTimestamp(raw, [
+              "end_unix_ms", "finished_at_unix_ms", "end_time", "finished_at", "end"
+            ]);
+            const explicitDuration = firstDuration(raw);
+            const duration = explicitDuration ??
+              (explicitStart !== null && explicitEnd !== null ? Math.max(0, explicitEnd - explicitStart) : null);
+            const timestamp = explicitEnd ?? ordinaryTimestamp ??
+              (explicitStart !== null && duration !== null ? explicitStart + duration : explicitStart);
+            const phase = label(raw.phase, "").toLowerCase();
+            const spanId = raw.span_id == null ? null : label(raw.span_id, "");
+            return {
+              id: index,
+              sequence: sequenceKey !== null && Number.isFinite(sequence) ? sequence : index,
+              stage: label(stageValue, "Eventos"),
+              name: label(eventValue, isObject(value) ? "Evento" : label(value, "Evento")),
+              timestamp,
+              startMs: explicitStart ?? (timestamp !== null && duration !== null ? timestamp - duration : timestamp),
+              endMs: explicitEnd ?? timestamp,
+              duration,
+              phase,
+              spanId,
+              raw
+            };
+          });
+
+          const declaredStart = firstTimestamp(metadata, [
+            "started_at_unix_ms", "start_unix_ms", "started_at", "start_time"
+          ]);
+          const earliestEvent = rawEvents.reduce((earliest, event) => {
+            const value = event.startMs ?? event.timestamp;
+            return value === null ? earliest : earliest === null ? value : Math.min(earliest, value);
+          }, null);
+          const startedAt = declaredStart ?? earliestEvent ?? Date.now();
+          for (let index = 0; index < rawEvents.length; index++) {
+            const event = rawEvents[index];
+            if (event.timestamp === null) event.timestamp = startedAt + index;
+            if (event.startMs === null) {
+              event.startMs = event.duration === null ? event.timestamp : event.timestamp - event.duration;
+            }
+            if (event.endMs === null) event.endMs = event.timestamp;
+          }
+          const finishedAt = firstTimestamp(metadata, [
+            "finished_at_unix_ms", "end_unix_ms", "finished_at", "end_time"
+          ]);
+          const [idKey, idValue] = firstValue(metadata, ["session_id", "id", "uuid"]);
+          const [statusKey, statusValue] = firstValue(metadata, ["status", "state"]);
+          return {
+            session,
+            events: rawEvents,
+            startedAt,
+            finishedAt,
+            sessionId: idKey === null ? null : label(idValue, null),
+            status: statusKey === null ? null : label(statusValue, null)
+          };
         }
 
         function makeSpans() {
-          const events = [...state.events].sort((a, b) => a.sequence - b.sequence);
+          const events = [...state.events].sort((a, b) => a.sequence - b.sequence || a.id - b.id);
           const open = new Map();
           const spans = [];
-          const now = state.finishedAt ?? Date.now();
+          const addEvent = event => {
+            const startMs = event.startMs ?? event.timestamp;
+            const endMs = event.endMs ?? event.timestamp;
+            const duration = event.duration ?? Math.max(0, endMs - startMs);
+            spans.push({
+              id: event.id,
+              stage: event.stage,
+              startMs,
+              endMs: Math.max(startMs, endMs),
+              duration,
+              event,
+              startEvent: null,
+              endEvent: null,
+              marker: duration === null || duration <= 0
+            });
+          };
+
           for (const event of events) {
-            const key = `${event.stage}\u0000${event.attempt ?? ""}`;
-            if (starts.has(event.event)) {
-              const queue = open.get(key) ?? [];
+            if (event.spanId !== null && event.phase === "start") {
+              const queue = open.get(event.spanId) ?? [];
               queue.push(event);
-              open.set(key, queue);
+              open.set(event.spanId, queue);
               continue;
             }
-            if (terminals.has(event.event)) {
-              const queue = open.get(key);
-              const start = queue?.shift();
-              const endMs = Number(event.timestamp_unix_ms);
-              const startMs = start ? Number(start.timestamp_unix_ms) :
-                event.elapsed_ms != null ? endMs - Number(event.elapsed_ms) : endMs;
-              spans.push({ stage: event.stage, startMs: Math.min(startMs, endMs), endMs: Math.max(startMs, endMs), event, marker: false });
-              continue;
+            if (event.spanId !== null && event.phase === "end") {
+              const queue = open.get(event.spanId);
+              const startEvent = queue?.shift();
+              if (startEvent) {
+                const startMs = startEvent.timestamp;
+                const endMs = event.timestamp;
+                spans.push({
+                  id: event.id,
+                  stage: event.stage || startEvent.stage,
+                  startMs: Math.min(startMs, endMs),
+                  endMs: Math.max(startMs, endMs),
+                  duration: Math.abs(endMs - startMs),
+                  event,
+                  startEvent,
+                  endEvent: event,
+                  marker: endMs === startMs
+                });
+                continue;
+              }
             }
-            if (event.elapsed_ms != null && Number(event.elapsed_ms) > 0) {
-              const endMs = Number(event.timestamp_unix_ms);
-              spans.push({ stage: event.stage, startMs: endMs - Number(event.elapsed_ms), endMs, event, marker: false });
-            } else {
-              const at = Number(event.timestamp_unix_ms);
-              spans.push({ stage: event.stage, startMs: at, endMs: at, event, marker: true });
-            }
+            addEvent(event);
           }
+
           for (const queue of open.values()) {
             for (const event of queue) {
+              const endMs = Math.max(state.finishedAt ?? event.timestamp, event.timestamp + 1);
               spans.push({
+                id: event.id,
                 stage: event.stage,
-                startMs: Number(event.timestamp_unix_ms),
-                endMs: Math.max(now, Number(event.timestamp_unix_ms) + 1),
+                startMs: event.timestamp,
+                endMs,
+                duration: endMs - event.timestamp,
                 event,
+                startEvent: event,
+                endEvent: null,
                 marker: false
               });
             }
           }
           return spans;
+        }
+
+        function formatTimestamp(value) {
+          if (!Number.isFinite(value)) return "—";
+          return new Date(value).toLocaleString();
+        }
+
+        function valueText(value) {
+          if (typeof value === "string") return value;
+          if (value === undefined) return "";
+          const serialized = JSON.stringify(value, null, 2);
+          return serialized === undefined ? String(value) : serialized;
         }
 
         function showDetails(span) {
@@ -220,22 +391,36 @@
           details.replaceChildren();
           const values = [
             ["Etapa", span.stage],
-            ["Evento", span.event.event],
-            ["Estado", span.marker ? "Puntual" : outcome(span.event.event)],
-            ["Tiempo", span.marker ? "—" : formatDuration(Math.max(0, span.endMs - span.startMs))],
-            ["Intento", span.event.attempt],
-            ["Detalles", span.event.details],
-            ["Error", span.event.error],
-            ["Output", span.event.output]
+            ["Evento", span.event.name],
+            ["Inicio", formatTimestamp(span.startMs)],
+            ["Fin", formatTimestamp(span.endMs)],
+            ["Duración", span.marker ? "Evento puntual" : formatDuration(Math.max(0, span.endMs - span.startMs))]
           ];
-          for (const [label, value] of values) {
-            if (value == null || value === "") continue;
+          for (const [key, value] of values) {
             const item = html("div", "detail-item");
-            item.append(html("span", "detail-key", label));
-            const content = html(value.length > 420 ? "pre" : "div", "detail-value", String(value));
+            item.append(html("span", "detail-key", key));
+            const content = html("div", "detail-value", value);
             item.append(content);
             details.append(item);
           }
+
+          const appendFields = (title, event) => {
+            if (!event) return;
+            const fields = Object.entries(event.raw).filter(([key]) => !envelopeFields.has(key));
+            if (!fields.length) return;
+            details.append(html("div", "detail-item", title));
+            for (const [key, value] of fields) {
+              const item = html("div", "detail-item");
+              item.append(html("span", "detail-key", key));
+              const text = valueText(value);
+              const content = html(text.length > 420 ? "pre" : "div", "detail-value", text);
+              item.append(content);
+              details.append(item);
+            }
+          };
+          if (span.startEvent) appendFields("Datos de inicio", span.startEvent);
+          if (span.endEvent) appendFields("Datos de fin", span.endEvent);
+          if (!span.startEvent && !span.endEvent) appendFields("Datos del evento", span.event);
         }
 
         function formatDuration(ms) {
@@ -248,9 +433,11 @@
 
         function render() {
           if (!state.session) return;
-          const session = state.session;
-          const startMs = Number(session.started_at_unix_ms);
-          const endMs = Number(state.finishedAt ?? Date.now());
+          const spans = makeSpans();
+          const earliestSpan = spans.reduce((value, span) => Math.min(value, span.startMs), state.startedAt);
+          const latestSpan = spans.reduce((value, span) => Math.max(value, span.endMs), state.finishedAt ?? state.startedAt);
+          const startMs = Math.min(state.startedAt, earliestSpan);
+          const endMs = Math.max(state.finishedAt ?? latestSpan, latestSpan);
           const elapsedMs = Math.max(0, endMs - startMs);
           const elapsedSeconds = Math.max(1, elapsedMs / 1000);
           const tickSeconds = elapsedSeconds < 45 ? 5 : elapsedSeconds < 150 ? 10 : 30;
@@ -261,16 +448,17 @@
 
           document.documentElement.style.setProperty("--plot-width", `${plotWidth}px`);
           document.documentElement.style.setProperty("--tick-width", `${tickWidth}px`);
-          document.getElementById("session-id").textContent = `session ${session.session_id}`;
-          document.getElementById("status").textContent = state.status ?? "En curso";
+          document.getElementById("session-id").textContent = state.sessionId
+            ? `session ${state.sessionId}`
+            : "Sesión sin identificador";
+          document.getElementById("status").textContent = state.status ?? (state.finishedAt ? "Finalizada" : "Sin estado");
           document.getElementById("elapsed").textContent = formatDuration(elapsedMs);
           document.getElementById("event-count").textContent = String(state.events.length);
           document.getElementById("axis-duration").textContent = `${formatDuration(elapsedMs)} total`;
 
-          const spans = makeSpans();
           document.getElementById("stage-count").textContent = String(new Set(spans.map(span => span.stage)).size);
           if (!spans.length) {
-            document.getElementById("timeline").replaceChildren(html("div", "empty", "Esperando los primeros eventos de la sesión…"));
+            document.getElementById("timeline").replaceChildren(html("div", "empty", "Esta sesión no contiene eventos."));
             return;
           }
 
@@ -279,17 +467,11 @@
             if (!lanes.has(span.stage)) lanes.set(span.stage, []);
             lanes.get(span.stage).push(span);
           }
-          const grouped = new Map();
-          for (const [stage, laneSpans] of lanes) {
-            const group = category(stage);
-            if (!grouped.has(group)) grouped.set(group, []);
-            grouped.get(group).push([stage, laneSpans]);
-          }
 
           const root = document.createElement("div");
           root.className = "timeline-inner";
           const axis = html("div", "axis-row");
-          axis.append(html("div", "axis-label", "ETAPA"));
+          axis.append(html("div", "axis-label", "ORIGEN"));
           const axisPlot = html("div", "axis-plot");
           for (let i = 0; i <= totalTicks; i++) {
             const tick = html("div", "tick", `${i * tickSeconds}s`);
@@ -299,56 +481,53 @@
           axis.append(axisPlot);
           root.append(axis);
 
-          for (const [group, groupLanes] of grouped) {
-            root.append(html("div", "group-title", group));
-            for (const [stage, laneSpans] of groupLanes) {
-              const row = html("div", "lane-row");
-              row.append(html("div", "lane-label", stage));
-              const plot = html("div", "lane-plot");
-              const sorted = laneSpans.sort((a, b) => a.startMs - b.startMs || a.endMs - b.endMs);
-              const trackEnds = [];
-              for (const span of sorted) {
-                const leftMs = Math.max(0, span.startMs - startMs);
-                const widthMs = Math.max(span.marker ? 0 : 1, span.endMs - span.startMs);
-                const left = Math.min(99.5, (leftMs / chartDurationMs) * 100);
-                const width = span.marker ? 0 : Math.max(0.35, (widthMs / chartDurationMs) * 100);
-                let track = trackEnds.findIndex(end => end <= span.startMs);
-                if (track < 0) track = trackEnds.length;
-                trackEnds[track] = span.endMs;
-                const bar = html("button", `bar ${span.marker ? "marker" : ""} ${outcome(span.event.event)}`, span.marker ? "" : span.event.event.replaceAll("_", " "));
-                bar.type = "button";
-                bar.title = `${span.stage} · ${span.event.event}${span.event.attempt ? ` · intento ${span.event.attempt}` : ""}`;
-                bar.style.left = `${left}%`;
-                bar.style.width = span.marker ? "9px" : `${Math.min(width, 100 - left)}%`;
-                bar.style.top = `${7 + Math.min(track, 2) * 15}px`;
-                bar.addEventListener("click", () => showDetails(span));
-                plot.append(bar);
-              }
-              row.append(plot);
-              root.append(row);
+          for (const [stage, laneSpans] of lanes) {
+            const row = html("div", "lane-row");
+            row.append(html("div", "lane-label", stage));
+            const plot = html("div", "lane-plot");
+            const sorted = laneSpans.sort((a, b) => a.startMs - b.startMs || a.endMs - b.endMs);
+            const trackEnds = [];
+            for (const span of sorted) {
+              const leftMs = Math.max(0, span.startMs - startMs);
+              const widthMs = Math.max(span.marker ? 0 : 1, span.endMs - span.startMs);
+              const left = Math.min(99.5, (leftMs / chartDurationMs) * 100);
+              const width = span.marker ? 0 : Math.max(0.35, (widthMs / chartDurationMs) * 100);
+              let track = trackEnds.findIndex(end => end <= span.startMs);
+              if (track < 0) track = trackEnds.length;
+              trackEnds[track] = span.endMs;
+              const bar = html("button", `bar neutral ${span.marker ? "marker" : ""}`, span.marker ? "" : span.event.name.replaceAll("_", " "));
+              bar.type = "button";
+              bar.title = `${span.stage} · ${span.event.name}`;
+              bar.style.left = `${left}%`;
+              bar.style.width = span.marker ? "9px" : `${Math.min(width, 100 - left)}%`;
+              bar.style.top = `${7 + Math.min(track, 2) * 15}px`;
+              bar.addEventListener("click", () => showDetails(span));
+              plot.append(bar);
             }
+            row.append(plot);
+            root.append(row);
           }
           document.getElementById("timeline").replaceWith(root);
           root.id = "timeline";
           if (state.selected) {
-            const selectedSequence = state.selected.event.sequence;
-            state.selected = spans.find(span => span.event.sequence === selectedSequence) ?? null;
+            const selectedId = state.selected.id;
+            state.selected = spans.find(span => span.id === selectedId) ?? null;
           }
         }
 
         const embeddedSnapshot = document.getElementById("session-snapshot").textContent.trim();
         const hasEmbeddedSnapshot = embeddedSnapshot.length > 0;
         function loadSession(session, sourceName) {
-          if (!session || typeof session !== "object" || !Array.isArray(session.events) || !session.session_id) {
-            throw new Error("El archivo no contiene una sesión válida.");
-          }
-          state.session = session;
-          state.events = session.events;
-          state.finishedAt = session.finished_at_unix_ms;
-          state.status = session.status;
+          const normalized = normalizeSession(session);
+          state.session = normalized.session;
+          state.events = normalized.events;
+          state.startedAt = normalized.startedAt;
+          state.finishedAt = normalized.finishedAt;
+          state.status = normalized.status;
+          state.sessionId = normalized.sessionId;
           document.getElementById("footer").textContent =
             sourceName === "session.json"
-              ? "Visualizando los datos guardados de la sesión."
+              ? "Visualizando los datos JSON de la sesión."
               : `Visualizando ${sourceName} localmente.`;
           render();
         }
@@ -384,7 +563,7 @@
         } else {
           document.getElementById("session-id").textContent = "Sin sesión cargada";
           document.getElementById("status").textContent = "Sin cargar";
-          document.getElementById("timeline").replaceChildren(html("div", "empty", "Selecciona session.json para visualizar la sesión."));
+          document.getElementById("timeline").replaceChildren(html("div", "empty", "Selecciona un archivo JSON de sesión para visualizar sus eventos."));
         }
       })();
     </script>

@@ -1,4 +1,5 @@
 use serde::Serialize;
+use serde_json::{Map, Value};
 use std::{
     fs::{self, OpenOptions},
     io::Write,
@@ -37,16 +38,10 @@ pub(crate) struct SessionEvent {
     pub(crate) timestamp_unix_ms: u128,
     pub(crate) stage: String,
     pub(crate) event: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub(crate) attempt: Option<usize>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub(crate) elapsed_ms: Option<u128>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub(crate) details: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub(crate) output: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub(crate) error: Option<String>,
+    /// Open-ended attributes keep the event envelope stable as new log types
+    /// are added. Flattening preserves the existing JSON shape for consumers.
+    #[serde(flatten)]
+    pub(crate) fields: Map<String, Value>,
 }
 
 impl SessionLogger {
@@ -86,17 +81,49 @@ impl SessionLogger {
         output: Option<String>,
         error: Option<String>,
     ) {
+        let mut fields = Map::new();
+        if let Some(attempt) = attempt {
+            fields.insert("attempt".to_owned(), Value::from(attempt as u64));
+        }
+        if let Some(elapsed) = elapsed {
+            fields.insert(
+                "elapsed_ms".to_owned(),
+                Value::from(elapsed.as_millis() as u64),
+            );
+        }
+        if let Some(details) = details {
+            fields.insert("details".to_owned(), Value::String(details));
+        }
+        if let Some(output) = output {
+            fields.insert("output".to_owned(), Value::String(output));
+        }
+        if let Some(error) = error {
+            fields.insert("error".to_owned(), Value::String(error));
+        }
+        self.record_with_fields(stage, event, fields);
+    }
+
+    /// Records an event with arbitrary JSON attributes in addition to the
+    /// common `sequence`, `timestamp_unix_ms`, `stage`, and `event` envelope.
+    ///
+    /// Envelope keys supplied in `fields` are ignored so callers cannot
+    /// accidentally overwrite the logger-assigned identity and timestamp.
+    pub(crate) fn record_with_fields(
+        &self,
+        stage: impl Into<String>,
+        event: impl Into<String>,
+        mut fields: Map<String, Value>,
+    ) {
+        for reserved in ["sequence", "timestamp_unix_ms", "stage", "event"] {
+            fields.remove(reserved);
+        }
         let mut document = self.lock();
         let event = SessionEvent {
             sequence: document.next_event_sequence,
             timestamp_unix_ms: now_unix_ms(),
             stage: stage.into(),
             event: event.into(),
-            attempt,
-            elapsed_ms: elapsed.map(|duration| duration.as_millis()),
-            details,
-            output,
-            error,
+            fields,
         };
         document.next_event_sequence += 1;
         document.events.push(event);
@@ -213,6 +240,18 @@ mod tests {
             None,
             Some("complete compiler diagnostic with context".to_owned()),
         );
+        session.record_with_fields(
+            "future_stage",
+            "future_event",
+            serde_json::json!({
+                "custom_metric": 42,
+                "context": { "source": "test", "tags": ["new", "log"] },
+                "sequence": 999
+            })
+            .as_object()
+            .unwrap()
+            .clone(),
+        );
         session.finish("succeeded");
 
         let path = session.persist_to(root.path()).unwrap();
@@ -228,6 +267,9 @@ mod tests {
             saved["events"][1]["error"],
             "complete compiler diagnostic with context"
         );
+        assert_eq!(saved["events"][2]["custom_metric"], 42);
+        assert_eq!(saved["events"][2]["context"]["tags"][1], "log");
+        assert_ne!(saved["events"][2]["sequence"], 999);
         let timeline = fs::read_to_string(path.parent().unwrap().join("timeline.html")).unwrap();
         assert!(!timeline.contains("EventSource"));
         assert!(!timeline.contains("/api/events"));
