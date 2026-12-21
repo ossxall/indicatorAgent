@@ -134,7 +134,7 @@ async fn run_pipeline(
 
     // 1. Reject unrelated or underspecified requests before doing generation.
     eprintln!("[indicator-agent] master dispatching to Interpreter");
-    let accepted_specification = match interpreter::interpret(
+    let resolved_brief = match interpreter::interpret(
         llm,
         user_prompt,
         conversation_context,
@@ -150,11 +150,11 @@ async fn run_pipeline(
             );
             return Ok(RunOutcome::Rejected { reason });
         }
-        Interpretation::Accept { specification } => specification,
+        Interpretation::Accept { resolved_brief } => resolved_brief,
     };
     eprintln!(
-        "[indicator-agent] Interpreter accepted (specification={} characters); dispatching to specIndicator",
-        accepted_specification.chars().count()
+        "[indicator-agent] Interpreter accepted (resolved brief={} characters); dispatching to specIndicator",
+        resolved_brief.chars().count()
     );
 
     // 2. Expand the accepted request into the validated calculation contract
@@ -162,7 +162,7 @@ async fn run_pipeline(
     let context = prepare_build_context(
         llm,
         user_prompt,
-        &accepted_specification,
+        &resolved_brief,
         output_dir,
         output_dir_is_indicator_directory,
         debug_save_spec,
@@ -174,7 +174,7 @@ async fn run_pipeline(
     // 3. Generate and validate the implementation before creating output files.
     build_validate_and_save(
         llm,
-        user_prompt,
+        &resolved_brief,
         output_dir,
         output_dir_is_indicator_directory,
         context,
@@ -189,15 +189,14 @@ async fn run_pipeline(
 async fn prepare_build_context(
     llm: &AiClient,
     user_prompt: &str,
-    accepted_specification: &str,
+    resolved_brief: &str,
     output_dir: &Path,
     output_dir_is_indicator_directory: bool,
     debug_save_spec: bool,
     memory_admin: Option<&MemoryAdmin>,
     session: &SessionLogger,
 ) -> Result<BuildContext> {
-    let mut spec =
-        spec_indicator::expand(llm, user_prompt, accepted_specification, session).await?;
+    let mut spec = spec_indicator::expand(llm, user_prompt, resolved_brief, session).await?;
     eprintln!(
         "[indicator-agent] specIndicator produced {} ({} inputs, {} parameters, {} algorithm steps, {} edge cases, {} test properties)",
         spec.name,
@@ -301,7 +300,7 @@ async fn prepare_build_context(
 #[allow(clippy::too_many_arguments)]
 async fn build_validate_and_save(
     llm: &AiClient,
-    user_prompt: &str,
+    resolved_brief: &str,
     output_dir: &Path,
     output_dir_is_indicator_directory: bool,
     context: BuildContext,
@@ -339,7 +338,8 @@ async fn build_validate_and_save(
                 "[indicator-agent] specBuilder passed after {attempts} attempt(s); dispatching to visualBuilder"
             );
             let visual_output =
-                visual_builder::build_index_html(llm, &validated_spec, user_prompt, session).await;
+                visual_builder::build_index_html(llm, &validated_spec, resolved_brief, session)
+                    .await;
             let visualization_json = format!(
                 "{}\n",
                 serde_json::to_string_pretty(&visual_output.instructions)

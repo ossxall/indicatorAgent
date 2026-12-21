@@ -32,10 +32,15 @@ precise contract for a TypeScript indicator. Return valid JSON only:
   ]
 }
 Rules:
-- Preserve the formula, fields, parameters, and semantics requested by the
-  accepted specification. The original message only clarifies details; do not add
-  unrelated behavior or parameters. If an essential detail is unspecified, use
-  the most direct conventional interpretation and briefly state the assumption.
+- Treat the Interpreter's resolved brief as authoritative, preserving its
+  calculation behavior, fields, parameters, and constraints. The latest user
+  message is supplemental context; apply an explicit change from it only when
+  that change is reflected in the resolved brief. Do not add unrelated behavior
+  or parameters. If an essential detail is unspecified, use the most direct
+  conventional interpretation and briefly state the assumption.
+- Use only the indicator requirements from the resolved brief for this
+  calculation contract. Visualization preferences are for visualBuilder and
+  must not change the calculation.
 - Use only the necessary inputs from O, H, L, C, V, T, without duplicates. All
   are readonly series of equal length; identify the primary series.
 - Include only requested or essential parameters. Each must have type `integer`
@@ -146,8 +151,8 @@ pub(crate) struct OutputSpec {
 
 pub(crate) async fn expand(
     llm: &AiClient,
-    user_prompt: &str,
-    interpreted_specification: &str,
+    latest_user_message: &str,
+    resolved_brief: &str,
     session: &SessionLogger,
 ) -> Result<IndicatorSpec> {
     let started = Instant::now();
@@ -157,13 +162,13 @@ pub(crate) async fn expand(
         None,
         None,
         Some(format!(
-            "accepted_specification={} characters",
-            interpreted_specification.chars().count()
+            "resolved_brief={} characters",
+            resolved_brief.chars().count()
         )),
         None,
         None,
     );
-    let result = expand_inner(llm, user_prompt, interpreted_specification, session).await;
+    let result = expand_inner(llm, latest_user_message, resolved_brief, session).await;
     match &result {
         Ok(spec) => session.record(
             "specIndicator",
@@ -192,17 +197,18 @@ pub(crate) async fn expand(
 
 async fn expand_inner(
     llm: &AiClient,
-    user_prompt: &str,
-    interpreted_specification: &str,
+    latest_user_message: &str,
+    resolved_brief: &str,
     session: &SessionLogger,
 ) -> Result<IndicatorSpec> {
     eprintln!(
-        "[indicator-agent] specIndicator expanding request (prompt={} characters, accepted_specification={} characters)",
-        user_prompt.chars().count(),
-        interpreted_specification.chars().count()
+        "[indicator-agent] specIndicator expanding request (latest_message={} characters, resolved_brief={} characters)",
+        latest_user_message.chars().count(),
+        resolved_brief.chars().count()
     );
     let original_request = format!(
-        "Original prompt:\n{user_prompt}\n\nMinimal specification accepted by Interpreter:\n{interpreted_specification}"
+        "Latest user message (supplemental context):\n{latest_user_message}\n\n\
+         Complete resolved user requirements from Interpreter (authoritative):\n{resolved_brief}"
     );
     let mut previous_error = None;
     for attempt in 1..=MAX_GENERATION_ATTEMPTS {
