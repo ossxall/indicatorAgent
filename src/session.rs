@@ -9,7 +9,6 @@ use std::{
     },
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
-use tokio::sync::broadcast;
 
 static NEXT_SESSION: AtomicU64 = AtomicU64::new(0);
 const TIMELINE_HTML: &[u8] = include_bytes!("ui/timeline.html");
@@ -19,10 +18,9 @@ const SESSION_SNAPSHOT_PLACEHOLDER: &str =
 #[derive(Clone)]
 pub(crate) struct SessionLogger {
     inner: Arc<Mutex<SessionDocument>>,
-    updates: broadcast::Sender<SessionUpdate>,
 }
 
-#[derive(Clone, Serialize)]
+#[derive(Serialize)]
 pub(crate) struct SessionDocument {
     pub(crate) session_id: String,
     pub(crate) started_at_unix_ms: u128,
@@ -33,7 +31,7 @@ pub(crate) struct SessionDocument {
     next_event_sequence: u64,
 }
 
-#[derive(Clone, Serialize)]
+#[derive(Serialize)]
 pub(crate) struct SessionEvent {
     pub(crate) sequence: u64,
     pub(crate) timestamp_unix_ms: u128,
@@ -51,20 +49,9 @@ pub(crate) struct SessionEvent {
     pub(crate) error: Option<String>,
 }
 
-#[derive(Clone, Serialize)]
-#[serde(tag = "type", content = "data", rename_all = "snake_case")]
-pub(crate) enum SessionUpdate {
-    Event(SessionEvent),
-    Finished {
-        finished_at_unix_ms: u128,
-        status: String,
-    },
-}
-
 impl SessionLogger {
     pub(crate) fn new() -> Self {
         let started_at_unix_ms = now_unix_ms();
-        let (updates, _) = broadcast::channel(512);
         let sequence = NEXT_SESSION.fetch_add(1, Ordering::Relaxed);
         let session_id = format!(
             "{}-{}-{sequence:04x}",
@@ -80,7 +67,6 @@ impl SessionLogger {
                 events: Vec::new(),
                 next_event_sequence: 0,
             })),
-            updates,
         }
     }
 
@@ -100,46 +86,27 @@ impl SessionLogger {
         output: Option<String>,
         error: Option<String>,
     ) {
-        let event = {
-            let mut document = self.lock();
-            let event = SessionEvent {
-                sequence: document.next_event_sequence,
-                timestamp_unix_ms: now_unix_ms(),
-                stage: stage.into(),
-                event: event.into(),
-                attempt,
-                elapsed_ms: elapsed.map(|duration| duration.as_millis()),
-                details,
-                output,
-                error,
-            };
-            document.next_event_sequence += 1;
-            document.events.push(event.clone());
-            event
+        let mut document = self.lock();
+        let event = SessionEvent {
+            sequence: document.next_event_sequence,
+            timestamp_unix_ms: now_unix_ms(),
+            stage: stage.into(),
+            event: event.into(),
+            attempt,
+            elapsed_ms: elapsed.map(|duration| duration.as_millis()),
+            details,
+            output,
+            error,
         };
-        let _ = self.updates.send(SessionUpdate::Event(event));
+        document.next_event_sequence += 1;
+        document.events.push(event);
     }
 
     pub(crate) fn finish(&self, status: &str) {
         let finished_at_unix_ms = now_unix_ms();
-        let status = status.to_owned();
-        {
-            let mut document = self.lock();
-            document.finished_at_unix_ms = Some(finished_at_unix_ms);
-            document.status = Some(status.clone());
-        }
-        let _ = self.updates.send(SessionUpdate::Finished {
-            finished_at_unix_ms,
-            status,
-        });
-    }
-
-    pub(crate) fn snapshot(&self) -> SessionDocument {
-        self.lock().clone()
-    }
-
-    pub(crate) fn subscribe(&self) -> broadcast::Receiver<SessionUpdate> {
-        self.updates.subscribe()
+        let mut document = self.lock();
+        document.finished_at_unix_ms = Some(finished_at_unix_ms);
+        document.status = Some(status.to_owned());
     }
 
     pub(crate) fn persist(&self) -> std::io::Result<PathBuf> {
@@ -262,6 +229,8 @@ mod tests {
             "complete compiler diagnostic with context"
         );
         let timeline = fs::read_to_string(path.parent().unwrap().join("timeline.html")).unwrap();
+        assert!(!timeline.contains("EventSource"));
+        assert!(!timeline.contains("/api/events"));
         let (_, embedded_json) = timeline
             .split_once(r#"<script id="session-snapshot" type="application/json">"#)
             .unwrap();
@@ -275,27 +244,5 @@ mod tests {
     #[test]
     fn each_session_gets_a_distinct_id() {
         assert_ne!(SessionLogger::new().id(), SessionLogger::new().id());
-    }
-
-    #[test]
-    fn publishes_events_and_finishes_to_live_subscribers() {
-        let session = SessionLogger::new();
-        let mut updates = session.subscribe();
-
-        session.record("master", "started", None, None, None, None, None);
-        session.finish("succeeded");
-
-        match updates.try_recv().unwrap() {
-            SessionUpdate::Event(event) => {
-                assert_eq!(event.sequence, 0);
-                assert_eq!(event.stage, "master");
-            }
-            SessionUpdate::Finished { .. } => panic!("expected the recorded event first"),
-        }
-        assert!(matches!(
-            updates.try_recv().unwrap(),
-            SessionUpdate::Finished { status, .. } if status == "succeeded"
-        ));
-        assert_eq!(session.snapshot().events.len(), 1);
     }
 }

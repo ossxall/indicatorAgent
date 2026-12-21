@@ -1,6 +1,5 @@
 mod config;
 mod connectors;
-mod server;
 mod session;
 mod subagents;
 mod workflow;
@@ -13,7 +12,6 @@ use std::{env, io::Read, time::Instant};
 async fn main() -> Result<()> {
     let session = SessionLogger::new();
     eprintln!("[indicator-agent] starting session {}", session.id());
-    let web_server = server::start(session.clone()).await?;
     let result = run(&session).await;
     let status = match &result {
         Ok(workflow::RunOutcome::Rejected { .. }) => "rejected",
@@ -34,9 +32,6 @@ async fn main() -> Result<()> {
     session.finish(status);
 
     let persisted = session.persist();
-    if let Err(error) = web_server.shutdown().await {
-        eprintln!("[indicator-agent] web timeline server stopped with an error: {error:#}");
-    }
     match persisted {
         Ok(path) => {
             eprintln!(

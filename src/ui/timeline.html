@@ -29,10 +29,7 @@
       .eyebrow { color: #93a0b3; font: 600 11px/1.4 ui-monospace, SFMono-Regular, Menlo, monospace; letter-spacing: .14em; text-transform: uppercase; }
       h1 { margin: 8px 0 7px; font-size: clamp(24px, 3vw, 34px); font-weight: 620; letter-spacing: -.04em; }
       .session-id { color: var(--muted); font: 12px ui-monospace, SFMono-Regular, Menlo, monospace; }
-      .connection { display: inline-flex; align-items: center; gap: 9px; border: 1px solid var(--border); border-radius: 999px; padding: 8px 12px; color: #aab2c0; font-size: 12px; }
-      .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--amber); box-shadow: 0 0 12px currentColor; }
-      .connection.online .dot { background: var(--green); color: var(--green); }
-      .connection.offline .dot { background: var(--red); color: var(--red); }
+      .connection { display: inline-flex; align-items: center; border: 1px solid var(--border); border-radius: 999px; padding: 8px 12px; color: #aab2c0; font-size: 12px; }
       .summary { display: grid; grid-template-columns: repeat(4, minmax(120px, 1fr)); gap: 1px; margin: 26px 0 22px; background: var(--border); border: 1px solid var(--border); border-radius: 12px; overflow: hidden; }
       .metric { padding: 15px 18px; background: var(--panel); min-height: 76px; }
       .metric-label { color: var(--muted); font-size: 11px; text-transform: uppercase; letter-spacing: .09em; }
@@ -98,17 +95,17 @@
       <header class="topbar">
         <div>
           <div class="eyebrow">Indicator Agent / Observability</div>
-          <h1>Live execution timeline</h1>
-          <div class="session-id" id="session-id">Conectando a la sesión…</div>
+          <h1>Session timeline</h1>
+          <div class="session-id" id="session-id">Cargando sesión guardada…</div>
         </div>
-        <div class="connection" id="connection"><span class="dot"></span><span id="connection-label">Conectando</span></div>
+        <div class="connection">Vista local</div>
       </header>
 
       <section class="summary" aria-label="Resumen de la sesión">
-        <div class="metric"><div class="metric-label">Estado</div><div class="metric-value" id="status">Conectando</div></div>
+        <div class="metric"><div class="metric-label">Estado</div><div class="metric-value" id="status">Cargando</div></div>
         <div class="metric"><div class="metric-label">Tiempo transcurrido</div><div class="metric-value" id="elapsed">—</div></div>
         <div class="metric"><div class="metric-label">Eventos</div><div class="metric-value" id="event-count">0</div></div>
-        <div class="metric"><div class="metric-label">Etapas activas</div><div class="metric-value" id="stage-count">0</div></div>
+        <div class="metric"><div class="metric-label">Etapas registradas</div><div class="metric-value" id="stage-count">0</div></div>
       </section>
 
       <div class="toolbar">
@@ -120,7 +117,7 @@
         <div class="timeline-card">
           <div class="timeline-scroll" id="timeline-scroll">
             <div class="timeline-inner" id="timeline">
-              <div class="empty">Esperando los primeros eventos de la sesión…</div>
+              <div class="empty">Cargando los eventos guardados de la sesión…</div>
             </div>
           </div>
         </div>
@@ -129,7 +126,7 @@
           <div class="detail-body" id="details"><div class="detail-placeholder">Selecciona un tramo o marcador para inspeccionar sus datos.</div></div>
         </aside>
       </section>
-      <div class="footer" id="footer">En modo archivo, abre session.json desde esta página para consultar la sesión sin servidor.</div>
+      <div class="footer" id="footer">Este timeline muestra los datos guardados al finalizar la sesión.</div>
     </main>
 
     <script id="session-snapshot" type="application/json"></script>
@@ -137,8 +134,6 @@
       (() => {
         const timelineScroll = document.getElementById("timeline-scroll");
         const details = document.getElementById("details");
-        const connection = document.getElementById("connection");
-        const connectionLabel = document.getElementById("connection-label");
         const sessionFile = document.getElementById("session-file");
         const starts = new Set(["started", "attempt_started", "command_started"]);
         const terminals = new Set(["completed", "failed", "rejected", "accepted", "attempt_failed", "attempt_passed", "miss"]);
@@ -334,23 +329,18 @@
 
         const embeddedSnapshot = document.getElementById("session-snapshot").textContent.trim();
         const hasEmbeddedSnapshot = embeddedSnapshot.length > 0;
-        const liveEvents = (hasEmbeddedSnapshot || window.location.protocol === "file:") ? null : new EventSource("/api/events");
-
         function loadSession(session, sourceName) {
           if (!session || typeof session !== "object" || !Array.isArray(session.events) || !session.session_id) {
             throw new Error("El archivo no contiene una sesión válida.");
           }
-          liveEvents?.close();
           state.session = session;
           state.events = session.events;
           state.finishedAt = session.finished_at_unix_ms;
           state.status = session.status;
-          connection.className = "connection online";
-          connectionLabel.textContent = "Archivo cargado";
           document.getElementById("footer").textContent =
             sourceName === "session.json"
-              ? "Visualizando la copia local de session.json, sin conexión al servidor."
-              : `Visualizando ${sourceName} localmente, sin conexión al servidor.`;
+              ? "Visualizando los datos guardados de la sesión."
+              : `Visualizando ${sourceName} localmente.`;
           render();
         }
 
@@ -365,68 +355,21 @@
           try {
             loadSession(JSON.parse(await file.text()), file.name);
           } catch (error) {
-            connection.className = "connection offline";
-            connectionLabel.textContent = "Archivo inválido";
             document.getElementById("footer").textContent = error.message;
           }
         });
 
-        if (liveEvents) {
-          document.getElementById("footer").textContent = "Los datos se transmiten desde el proceso local; también puedes abrir un session.json guardado.";
-          liveEvents.addEventListener("open", () => {
-            connection.className = "connection online";
-            connectionLabel.textContent = "Conectado";
-          });
-          liveEvents.addEventListener("error", () => {
-            connection.className = "connection offline";
-            connectionLabel.textContent = "Reconectando";
-          });
-          liveEvents.addEventListener("snapshot", message => {
-            state.session = JSON.parse(message.data);
-            state.events = state.session.events ?? [];
-            state.finishedAt = state.session.finished_at_unix_ms;
-            state.status = state.session.status;
-            render();
-            if (state.status) {
-              connectionLabel.textContent = "Sesión finalizada";
-              liveEvents.close();
-            }
-          });
-          liveEvents.addEventListener("update", message => {
-            const update = JSON.parse(message.data);
-            if (update.type === "event") {
-              const incoming = update.data;
-              if (!state.events.some(event => event.sequence === incoming.sequence)) state.events.push(incoming);
-            } else if (update.type === "finished") {
-              state.finishedAt = update.data.finished_at_unix_ms;
-              state.status = update.data.status;
-            }
-            render();
-            if (state.status) {
-              connection.className = "connection online";
-              connectionLabel.textContent = "Sesión finalizada";
-              liveEvents.close();
-            }
-          });
-        } else {
-          connectionLabel.textContent = "Modo archivo";
-          if (hasEmbeddedSnapshot) {
-            try {
-              loadSession(JSON.parse(embeddedSnapshot), "session.json");
-            } catch (error) {
-              connection.className = "connection offline";
-              connectionLabel.textContent = "Archivo inválido";
-              document.getElementById("footer").textContent = error.message;
-            }
-          } else {
-            document.getElementById("session-id").textContent = "Sin sesión cargada";
-            document.getElementById("status").textContent = "Sin cargar";
-            document.getElementById("timeline").replaceChildren(html("div", "empty", "Selecciona session.json para visualizar la sesión."));
+        if (hasEmbeddedSnapshot) {
+          try {
+            loadSession(JSON.parse(embeddedSnapshot), "session.json");
+          } catch (error) {
+            document.getElementById("footer").textContent = error.message;
           }
+        } else {
+          document.getElementById("session-id").textContent = "Sin sesión cargada";
+          document.getElementById("status").textContent = "Sin cargar";
+          document.getElementById("timeline").replaceChildren(html("div", "empty", "Selecciona session.json para visualizar la sesión."));
         }
-        window.setInterval(() => {
-          if (state.session && !state.status) render();
-        }, 1000);
       })();
     </script>
   </body>

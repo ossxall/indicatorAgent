@@ -114,13 +114,10 @@ ni los vectores en esos eventos. El directorio y sus archivos se crean con
 permisos privados en sistemas Unix, y `sessions/` está excluido de Git. Los
 eventos se mantienen en memoria y se persisten al final del flujo.
 
-Durante la ejecución, el agente inicia una interfaz web local para observar la
-sesión en tiempo real. Abre `http://127.0.0.1:4173/`; se puede cambiar el puerto
-con `INDICATOR_AGENT_WEB_PORT`. El servidor solo escucha en loopback y se cierra
-al finalizar la sesión. Para consultar una sesión guardada sin iniciar el
-servidor, abre `sessions/<session_id>/timeline.html` en el navegador. Al
-guardarlo, se genera con una copia embebida de los datos de `session.json`, así
-que el timeline se muestra directamente, sin servidor ni selector de archivos.
+No se muestra una interfaz durante la ejecución. Al finalizar, abre
+`sessions/<session_id>/timeline.html` en el navegador para consultar el timeline
+generado con una copia embebida de los datos de `session.json`, sin servidor ni
+selector de archivos.
 
 ## Uso
 
