@@ -12,7 +12,13 @@ const DEFAULT_MODEL: &str = "deepseek-v4.1-flash";
 const MAX_RESPONSE_BYTES: usize = 1_048_576;
 const DEFAULT_REASONING_MAX_TOKENS: u32 = 4_096;
 const RETRY_REASONING_MAX_TOKENS: u32 = 1_024;
-const TEST_REASONING_MAX_TOKENS: u32 = 1_024;
+const SPEC_INDICATOR_REASONING_MAX_TOKENS: u32 = 2_048;
+const SPEC_INDICATOR_RETRY_REASONING_MAX_TOKENS: u32 = 768;
+const CODE_REASONING_MAX_TOKENS: u32 = 3_072;
+const CODE_RETRY_REASONING_MAX_TOKENS: u32 = 1_024;
+const SPEC_REPAIR_REASONING_MAX_TOKENS: u32 = 2_048;
+const SPEC_REPAIR_RETRY_REASONING_MAX_TOKENS: u32 = 768;
+const TEST_REASONING_MAX_TOKENS: u32 = 768;
 const TEST_RETRY_REASONING_MAX_TOKENS: u32 = 512;
 
 #[derive(Clone)]
@@ -252,6 +258,24 @@ fn reasoning_budget(phase: &str) -> u32 {
         } else {
             TEST_REASONING_MAX_TOKENS
         }
+    } else if phase.starts_with("specBuilder/code") {
+        if phase.ends_with("/retry") {
+            CODE_RETRY_REASONING_MAX_TOKENS
+        } else {
+            CODE_REASONING_MAX_TOKENS
+        }
+    } else if phase.starts_with("specBuilder/spec-repair") {
+        if phase.ends_with("/retry") {
+            SPEC_REPAIR_RETRY_REASONING_MAX_TOKENS
+        } else {
+            SPEC_REPAIR_REASONING_MAX_TOKENS
+        }
+    } else if phase.starts_with("specIndicator") {
+        if phase.ends_with("/retry") {
+            SPEC_INDICATOR_RETRY_REASONING_MAX_TOKENS
+        } else {
+            SPEC_INDICATOR_REASONING_MAX_TOKENS
+        }
     } else if phase.ends_with("/retry") {
         RETRY_REASONING_MAX_TOKENS
     } else {
@@ -421,10 +445,14 @@ mod tests {
 
     #[test]
     fn test_generation_uses_a_smaller_reasoning_budget() {
-        assert_eq!(reasoning_budget("specBuilder/tests"), 1_024);
+        assert_eq!(reasoning_budget("specBuilder/tests"), 768);
         assert_eq!(reasoning_budget("specBuilder/tests/retry"), 512);
-        assert_eq!(reasoning_budget("specBuilder/code"), 4_096);
+        assert_eq!(reasoning_budget("specBuilder/code"), 3_072);
         assert_eq!(reasoning_budget("specBuilder/code/retry"), 1_024);
+        assert_eq!(reasoning_budget("specBuilder/spec-repair"), 2_048);
+        assert_eq!(reasoning_budget("specBuilder/spec-repair/retry"), 768);
+        assert_eq!(reasoning_budget("specIndicator"), 2_048);
+        assert_eq!(reasoning_budget("specIndicator/retry"), 768);
     }
 
     #[test]
