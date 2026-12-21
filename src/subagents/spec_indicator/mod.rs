@@ -9,14 +9,18 @@ Eres specIndicator. Convierte la especificación breve del usuario en un
 contrato técnico preciso para un indicador TypeScript. Devuelve únicamente
 JSON válido con este esquema:
 {
- "name":"PascalCase identifier",
- "summary":"purpose and formula",
- "inputs":[{"field":"O|H|L|C|V|T","description":"..."}],
+  "name":"PascalCase identifier",
+  "summary":"purpose and formula",
+  "inputs":[{"field":"O|H|L|C|V|T","description":"..."}],
   "parameters":[{"name":"period","type":"integer","description":"...","default":14,"minimum":1,"maximum":10000}],
- "algorithm":["ordered, implementable steps"],
- "output":{"name":"...","type":"(number | null)[]","alignment":"same_length_as_first_input","warmup":"null values until enough samples exist"},
- "edge_cases":["..."],
- "properties_to_test":["precise, executable invariants for fast-check"]
+  "zod_schemas":{
+    "input":"z.object({ C: z.array(z.number().finite()).readonly() }).strict()",
+    "options":"z.object({ period: z.number().finite().int().min(1).max(10000).default(14) }).strict()"
+  },
+  "algorithm":["ordered, implementable steps"],
+  "output":{"name":"...","type":"(number | null)[]","alignment":"same_length_as_first_input","warmup":"null values until enough samples exist"},
+  "edge_cases":["..."],
+  "properties_to_test":["precise, executable invariants for fast-check"]
 }
 Reglas:
 - Usa uno o más campos de entrada entre O, H, L, C, V, T, sin duplicados.
@@ -24,6 +28,14 @@ Reglas:
   claramente cuál es la serie principal si la fórmula lo necesita.
 - Los parámetros son opcionales, numéricos y tienen default/minimum/maximum.
   Si no hacen falta, devuelve [].
+- Incluye `zod_schemas` con expresiones TypeScript válidas de Zod. `input`
+  debe ser `z.object({...}).strict()` con cada entrada como
+  `z.array(z.number().finite()).readonly()`. `options` debe ser
+  `z.object({...}).strict()` con cada parámetro como
+  `z.number().finite()`, seguido de `.int()` si es entero, `.min(minimum)`,
+  `.max(maximum)` y `.default(default)`, en ese orden. Si no hay parámetros,
+  usa `z.object({}).strict()`. Usa exactamente los nombres, límites y orden de
+  entradas/parámetros de la especificación.
 - La salida es una serie de igual longitud; una entrada vacía produce una
   salida vacía, null representa calentamiento o muestras no calculables, y los
   valores no nulos deben ser finitos.
@@ -63,10 +75,18 @@ pub(crate) struct IndicatorSpec {
     pub(crate) inputs: Vec<InputSpec>,
     #[serde(default)]
     pub(crate) parameters: Vec<ParameterSpec>,
+    pub(crate) zod_schemas: ZodSchemas,
     pub(crate) algorithm: Vec<String>,
     pub(crate) output: OutputSpec,
     pub(crate) edge_cases: Vec<String>,
     pub(crate) properties_to_test: Vec<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ZodSchemas {
+    pub(crate) input: String,
+    pub(crate) options: String,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -236,7 +256,57 @@ pub(crate) fn validate(spec: &IndicatorSpec) -> Result<()> {
             bail!("parámetro inválido: {}", parameter.name);
         }
     }
+    let expected_schemas = expected_zod_schemas(spec);
+    if compact_code(&spec.zod_schemas.input) != compact_code(&expected_schemas.input) {
+        bail!("zod_schemas.input debe validar exactamente las entradas declaradas");
+    }
+    if compact_code(&spec.zod_schemas.options) != compact_code(&expected_schemas.options) {
+        bail!("zod_schemas.options debe validar exactamente los parámetros declarados");
+    }
     Ok(())
+}
+
+pub(crate) fn expected_zod_schemas(spec: &IndicatorSpec) -> ZodSchemas {
+    let inputs = spec
+        .inputs
+        .iter()
+        .map(|input| format!("{}: z.array(z.number().finite()).readonly()", input.field))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let parameters = spec
+        .parameters
+        .iter()
+        .map(|parameter| {
+            let integer = if parameter.parameter_type == "integer" {
+                ".int()"
+            } else {
+                ""
+            };
+            format!(
+                "{}: z.number().finite(){}.min({}).max({}).default({})",
+                parameter.name, integer, parameter.minimum, parameter.maximum, parameter.default
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(", ");
+    ZodSchemas {
+        input: object_schema(&inputs),
+        options: object_schema(&parameters),
+    }
+}
+
+fn object_schema(fields: &str) -> String {
+    if fields.is_empty() {
+        "z.object({}).strict()".to_owned()
+    } else {
+        format!("z.object({{ {fields} }}).strict()")
+    }
+}
+
+fn compact_code(code: &str) -> String {
+    code.chars()
+        .filter(|character| !character.is_whitespace())
+        .collect()
 }
 
 pub(crate) fn to_prompt_json(spec: &IndicatorSpec) -> Result<String> {
@@ -287,6 +357,10 @@ mod tests {
                 minimum: 1.0,
                 maximum: 100.0,
             }],
+            zod_schemas: ZodSchemas {
+                input: "z.object({ C: z.array(z.number().finite()).readonly() }).strict()".into(),
+                options: "z.object({ period: z.number().finite().int().min(1).max(100).default(3) }).strict()".into(),
+            },
             algorithm: vec!["Calculate the moving average".into()],
             output: OutputSpec {
                 name: "average".into(),
@@ -309,10 +383,27 @@ mod tests {
     }
 
     #[test]
+    fn rejects_zod_schemas_that_do_not_match_the_contract() {
+        let mut spec = example_spec();
+        spec.zod_schemas.options = "z.object({ period: z.number() })".into();
+        assert!(validate(&spec).is_err());
+    }
+
+    #[test]
+    fn generates_empty_options_schema_without_parameters() {
+        let mut spec = example_spec();
+        spec.parameters.clear();
+        spec.zod_schemas = expected_zod_schemas(&spec);
+        assert_eq!(spec.zod_schemas.options, "z.object({}).strict()");
+        assert!(validate(&spec).is_ok());
+    }
+
+    #[test]
     fn prompt_accounts_for_typescript_number_precision_in_properties() {
         assert!(SYSTEM_PROMPT.contains("IEEE-754"));
         assert!(SYSTEM_PROMPT.contains("dominio acotado y seguro"));
         assert!(SYSTEM_PROMPT.contains("tolerancia"));
+        assert!(SYSTEM_PROMPT.contains("zod_schemas"));
     }
 
     #[test]

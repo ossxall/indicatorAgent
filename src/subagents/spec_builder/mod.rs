@@ -24,11 +24,18 @@ Eres la etapa 1 de specBuilder. Genera un único módulo TypeScript, sin
 Markdown ni explicaciones. Implementa exactamente el contrato y el algoritmo
 de la especificación JSON recibida.
 Contrato obligatorio:
-- Exporta `interface IndicatorInput` con una propiedad readonly number[] por
-  cada entrada especificada, y ninguna otra entrada de mercado.
-- Exporta `interface IndicatorOptions` con cada parámetro como opcional y
-  numérico.
-- Exporta `function calculate(input: IndicatorInput, options?: Partial<IndicatorOptions>): (number | null)[]`.
+- Importa `z` desde `zod`. Declara y exporta `IndicatorInputSchema` y
+  `IndicatorOptionsSchema` con las expresiones exactas de `zod_schemas.input`
+  y `zod_schemas.options` de la especificación.
+- Exporta `type IndicatorInput = z.input<typeof IndicatorInputSchema>` y
+  `type IndicatorOptions = z.input<typeof IndicatorOptionsSchema>`.
+- Exporta
+  `function calculate(input: IndicatorInput, options?: IndicatorOptions): (number | null)[]`.
+- Al principio de `calculate`, valida `input` con
+  `IndicatorInputSchema.parse(input)` y guarda el resultado como `parsedInput`;
+  valida las opciones con `IndicatorOptionsSchema.parse(options ?? {})` y guarda
+  el resultado como `parsedOptions`. Usa esos valores parseados en todo el
+  cálculo. No dupliques ni debilites las validaciones de los esquemas.
 - Devuelve una serie del mismo largo que la primera entrada. Usa null para
   warmup/no calculable; los demás resultados deben ser números finitos.
 - Si la serie está vacía, devuelve [] sin error.
@@ -36,8 +43,9 @@ Contrato obligatorio:
   especificación (incluyendo tipo entero cuando corresponda). Valida
   longitudes incompatibles, parámetros fuera de rango y valores no finitos
   mediante errores descriptivos.
-- El módulo debe ser determinista y puro: no imports, I/O, red, filesystem,
-  procesos, eval, Function, globals o dependencias. Solo calcula el indicador.
+- El módulo debe ser determinista y puro: el único import permitido es `zod`.
+  No uses I/O, red, filesystem, procesos, eval, Function ni globals. Solo valida
+  y calcula el indicador.
 - No introduzcas fórmulas alternativas, placeholders ni TODO.
 - Si se incluye contexto de un intento fallido anterior, úsalo para corregir el
   problema detectado sin desviarte de la especificación.
@@ -61,7 +69,9 @@ aritmética flotante usa una tolerancia si la especificación la indica. Los
 parámetros deben respetar sus límites y ser enteros cuando así lo requiera su
 tipo.
 Comprueba también entradas vacías, longitudes no coincidentes y/o parámetros
-inválidos si están especificados; la salida para una serie vacía debe ser [].
+inválidos si están especificados; comprueba que las entradas no finitas y los
+parámetros fuera de rango o no enteros se rechacen con el esquema Zod. La salida
+para una serie vacía debe ser [].
 Los tests deben ser deterministas salvo la aleatoriedad sembrada de fast-check,
 independientes y no depender de datos externos.
 Si se incluye contexto de un intento fallido anterior, úsalo para corregir los
@@ -76,10 +86,15 @@ const REPAIR_SPEC_SYSTEM_PROMPT: &str = r#"
 Eres specIndicator en una etapa de reparación. Revisa la especificación, el
 resultado de las pruebas y el diagnóstico. Devuelve una especificación JSON
 completa con exactamente el esquema original:
-{"name":"PascalCase","summary":"...","inputs":[{"field":"O|H|L|C|V|T","description":"..."}],"parameters":[{"name":"period","type":"integer","description":"...","default":14,"minimum":1,"maximum":10000}],"algorithm":["..."],"output":{"name":"...","type":"(number | null)[]","alignment":"same_length_as_first_input","warmup":"..."},"edge_cases":["..."],"properties_to_test":["..."]}
+{"name":"PascalCase","summary":"...","inputs":[{"field":"O|H|L|C|V|T","description":"..."}],"parameters":[{"name":"period","type":"integer","description":"...","default":14,"minimum":1,"maximum":10000}],"zod_schemas":{"input":"z.object({ C: z.array(z.number().finite()).readonly() }).strict()","options":"z.object({ period: z.number().finite().int().min(1).max(10000).default(14) }).strict()"},"algorithm":["..."],"output":{"name":"...","type":"(number | null)[]","alignment":"same_length_as_first_input","warmup":"..."},"edge_cases":["..."],"properties_to_test":["..."]}
 Mantén fiel el objetivo del usuario y corrige contradicciones, propiedades
 imposibles o detalles insuficientes. Utiliza al menos una entrada admitida,
 series de números, salida alineada y tres o más propiedades ejecutables.
+Mantén `zod_schemas` exactamente alineado con `inputs` y `parameters`: usa
+`z.array(z.number().finite()).readonly()` por entrada; para los parámetros usa
+`z.number().finite()`, luego `.int()` si corresponde, `.min`, `.max` y `.default`
+con los valores declarados. Conserva su orden y usa `z.object({}).strict()` si
+no hay parámetros.
 Ten en cuenta que TypeScript `number` usa IEEE-754: no declares invariantes
 exactas para todos los números finitos si puede haber redondeo u overflow.
 Cuando una propiedad dependa de una transformación numérica, especifica un
@@ -356,12 +371,17 @@ fn validate_generated_files(
     if contains_forbidden_identifier(source) || contains_forbidden_identifier(tests) {
         bail!("se detectó una API global o una operación no permitida");
     }
-    if source.contains("import ")
+    let source_imports = source
+        .lines()
+        .map(str::trim)
+        .filter(|line| line.starts_with("import "))
+        .collect::<Vec<_>>();
+    if source_imports != ["import { z } from \"zod\";"]
         || source.contains("import(")
         || source.contains("import (")
         || source.contains("require(")
     {
-        bail!("el módulo del indicador debe ser autocontenido, sin imports");
+        bail!("el único import permitido en el módulo del indicador es zod");
     }
     let mut imports = 0usize;
     for line in tests.lines().map(str::trim) {
@@ -386,8 +406,9 @@ fn validate_generated_files(
         || !tests.contains("fast-check")
         || !tests.contains("fc.assert")
         || !tests.contains("fc.property")
+        || !tests.contains("assert.throws")
     {
-        bail!("los tests deben usar node:test y fast-check con propiedades");
+        bail!("los tests deben usar node:test, fast-check y verificar rechazos");
     }
     let assertions = tests.matches("fc.assert").count();
     if assertions < spec.properties_to_test.len() {
@@ -396,18 +417,32 @@ fn validate_generated_files(
             spec.properties_to_test.len()
         );
     }
-    if !source.contains("export interface IndicatorInput")
+    let compact_source = compact_code(source);
+    let compact_input_schema = compact_code(&spec.zod_schemas.input);
+    let compact_options_schema = compact_code(&spec.zod_schemas.options);
+    if !source.contains("export type IndicatorInput")
         || !source.contains("export function calculate")
         || !source.contains("(number | null)[]")
+        || !compact_source.contains(&format!(
+            "exportconstIndicatorInputSchema={compact_input_schema};"
+        ))
+        || !compact_source.contains(&format!(
+            "exportconstIndicatorOptionsSchema={compact_options_schema};"
+        ))
+        || !compact_source.contains("IndicatorInputSchema.parse(input)")
+        || !compact_source.contains("IndicatorOptionsSchema.parse(options??{})")
+        || !compact_source.contains("parsedInput.")
+        || (!spec.parameters.is_empty() && !compact_source.contains("parsedOptions."))
     {
-        bail!("el código no cumple la interfaz calculate/input/salida requerida");
-    }
-    for input in &spec.inputs {
-        if !source.contains(&format!("{}:", input.field)) {
-            bail!("falta declarar la entrada {}", input.field);
-        }
+        bail!("el código no cumple el contrato calculate/input/opciones con Zod");
     }
     Ok(())
+}
+
+fn compact_code(code: &str) -> String {
+    code.chars()
+        .filter(|character| !character.is_whitespace())
+        .collect()
 }
 
 fn contains_forbidden_identifier(source: &str) -> bool {
@@ -602,6 +637,9 @@ fn package_json() -> String {
     "@types/node": "^22.0.0",
     "fast-check": "^4.0.0",
     "typescript": "^5.7.0"
+  },
+  "dependencies": {
+    "zod": "^3.25.0"
   }
 }
 "#
@@ -789,6 +827,10 @@ mod tests {
                 minimum: 1.0,
                 maximum: 100.0,
             }],
+            zod_schemas: crate::subagents::spec_indicator::ZodSchemas {
+                input: "z.object({ C: z.array(z.number().finite()).readonly() }).strict()".into(),
+                options: "z.object({ period: z.number().finite().int().min(1).max(100).default(3) }).strict()".into(),
+            },
             algorithm: vec!["Compute the rolling average".into()],
             output: OutputSpec {
                 name: "average".into(),
@@ -831,14 +873,33 @@ test("finite", () => fc.assert(fc.property(fc.array(fc.double()), (C) => {
 test("constant", () => fc.assert(fc.property(fc.array(fc.constant(2)), (C) => {
   assert.equal(calculate({ C }).length, C.length);
 })));
+test("Zod rejects invalid values", () => {
+  assert.throws(() => calculate({ C: [Number.NaN] }));
+  assert.throws(() => calculate({ C: [2] }, { period: 0 }));
+});
 "#;
         assert!(validate_generated_files(
-            "export interface IndicatorInput { C: readonly number[]; }\nexport function calculate(input: IndicatorInput): (number | null)[] { return []; }",
+            r#"import { z } from "zod";
+export const IndicatorInputSchema = z.object({ C: z.array(z.number().finite()).readonly() }).strict();
+export type IndicatorInput = z.input<typeof IndicatorInputSchema>;
+export const IndicatorOptionsSchema = z.object({ period: z.number().finite().int().min(1).max(100).default(3) }).strict();
+export type IndicatorOptions = z.input<typeof IndicatorOptionsSchema>;
+export function calculate(input: IndicatorInput, options?: IndicatorOptions): (number | null)[] {
+  const parsedInput = IndicatorInputSchema.parse(input);
+  const parsedOptions = IndicatorOptionsSchema.parse(options ?? {});
+  return parsedInput.C.map(() => parsedOptions.period);
+}"#,
             tests,
             "simple_average",
             &spec(),
         )
         .is_ok());
+    }
+
+    #[test]
+    fn generated_package_declares_zod_as_a_runtime_dependency() {
+        let package: serde_json::Value = serde_json::from_str(&package_json()).unwrap();
+        assert_eq!(package["dependencies"]["zod"], "^3.25.0");
     }
 
     #[test]

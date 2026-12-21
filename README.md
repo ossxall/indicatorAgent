@@ -1,8 +1,9 @@
 # indicatorAgent
 
 Agente de IA en Rust que convierte una especificación en lenguaje natural en
-un indicador TypeScript, lo valida con pruebas de propiedades de `fast-check`
-y solo guarda los archivos si todas las pruebas pasan.
+un indicador TypeScript, valida sus entradas y parámetros con Zod, lo comprueba
+con pruebas de propiedades de `fast-check` y solo guarda los archivos si todas
+las pruebas pasan.
 
 ## Requisitos
 
@@ -56,10 +57,11 @@ El `master` coordina los subagentes `Interpreter`, `specIndicator` y
 `Interpreter` rechaza peticiones que no solicitan un indicador o que no
 contienen una especificación mínima. `specIndicator` convierte la petición en
 un contrato estructurado que usa una o más series `O`, `H`, `L`, `C`, `V` o
-`T`, define la salida y enumera propiedades verificables. `specBuilder` genera
-por separado el código TypeScript y los tests de propiedades, los ejecuta en
-un entorno temporal aislado y puede reparar la especificación/código hasta
-cinco intentos.
+`T`, define la salida, incluye los esquemas Zod de entradas y parámetros, y
+enumera propiedades verificables. `specBuilder` usa esos esquemas en el código
+TypeScript y genera por separado los tests de propiedades; ejecuta ambos en un
+entorno temporal aislado y puede reparar la especificación/código hasta cinco
+intentos.
 
 Los indicadores deben exportar `calculate(input)` y devolver una serie de
 números o `null` (por ejemplo, para el periodo de calentamiento). Los archivos
