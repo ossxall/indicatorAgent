@@ -3,6 +3,7 @@ use crate::{
     session::SessionLogger,
     subagents::{
         interpreter::{self, Interpretation},
+        memory_admin::MemoryAdmin,
         spec_builder::{self, BuildResult},
         spec_indicator, visual_builder,
     },
@@ -29,6 +30,7 @@ pub(crate) async fn run(
     user_prompt: &str,
     output_dir: &Path,
     debug_save_spec: bool,
+    memory_admin: Option<&MemoryAdmin>,
     session: &SessionLogger,
 ) -> Result<RunOutcome> {
     let started = Instant::now();
@@ -41,7 +43,15 @@ pub(crate) async fn run(
         None,
         None,
     );
-    let result = run_inner(llm, user_prompt, output_dir, debug_save_spec, session).await;
+    let result = run_inner(
+        llm,
+        user_prompt,
+        output_dir,
+        debug_save_spec,
+        memory_admin,
+        session,
+    )
+    .await;
     match &result {
         Ok(RunOutcome::Rejected { reason }) => session.record(
             "master",
@@ -91,6 +101,7 @@ async fn run_inner(
     user_prompt: &str,
     output_dir: &Path,
     debug_save_spec: bool,
+    memory_admin: Option<&MemoryAdmin>,
     session: &SessionLogger,
 ) -> Result<RunOutcome> {
     let started = Instant::now();
@@ -132,8 +143,36 @@ async fn run_inner(
                     path.display()
                 );
             }
+            let knowledge_context = if let Some(memory_admin) = memory_admin {
+                let retrieval_started = Instant::now();
+                match memory_admin.retrieve_for_spec(&spec, session).await {
+                    Ok(fragments) => {
+                        eprintln!(
+                            "[indicator-agent] memory_admin retrieved {} curated fragment(s) for {} in {:.1}s",
+                            fragments.len(),
+                            spec.name,
+                            retrieval_started.elapsed().as_secs_f64()
+                        );
+                        if fragments.is_empty() {
+                            None
+                        } else {
+                            Some(serde_json::to_string(&fragments)?)
+                        }
+                    }
+                    Err(error) => {
+                        eprintln!(
+                            "[indicator-agent] memory_admin retrieval failed; building without examples: {error:#}"
+                        );
+                        None
+                    }
+                }
+            } else {
+                None
+            };
             eprintln!("[indicator-agent] master dispatching to specBuilder");
-            match spec_builder::build_and_test(llm, &spec, session).await? {
+            match spec_builder::build_and_test(llm, &spec, knowledge_context.as_deref(), session)
+                .await?
+            {
                 BuildResult::Passed {
                     source,
                     javascript,

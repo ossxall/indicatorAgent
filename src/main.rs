@@ -155,11 +155,59 @@ async fn run(session: &SessionLogger) -> Result<master::RunOutcome> {
         }
     };
 
+    session.record(
+        "memory_admin/configuration",
+        "started",
+        None,
+        None,
+        Some(format!(
+            "database={}, embedding_model={}, dimensions={}",
+            config.memory.database_path.display(),
+            config.memory.embedding_model_id,
+            config.memory.embedding_dimensions
+        )),
+        None,
+        None,
+    );
+    let memory_admin = match subagents::memory_admin::MemoryAdmin::open(&config.memory).await {
+        Ok(memory_admin) => {
+            session.record(
+                "memory_admin/configuration",
+                "completed",
+                None,
+                None,
+                None,
+                None,
+                None,
+            );
+            if let Err(error) = memory_admin.index_precharged(session).await {
+                eprintln!("[indicator-agent] continuing without curated knowledge: {error:#}");
+            }
+            Some(memory_admin)
+        }
+        Err(error) => {
+            eprintln!(
+                "[indicator-agent] memory_admin could not start; continuing without curated knowledge: {error:#}"
+            );
+            session.record(
+                "memory_admin/configuration",
+                "failed",
+                None,
+                None,
+                None,
+                None,
+                Some(format!("{error:#}")),
+            );
+            None
+        }
+    };
+
     let outcome = master::run(
         &llm,
         &prompt,
         &config.output_dir,
         config.debug_save_spec,
+        memory_admin.as_ref(),
         session,
     )
     .await

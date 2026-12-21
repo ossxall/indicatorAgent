@@ -1,12 +1,18 @@
 use anyhow::{Context, Result, bail};
 use std::{env, path::PathBuf};
 
+const DEFAULT_EMBEDDING_ENDPOINT: &str = "https://opencode.ai/inference/openai/v1/embeddings";
+const DEFAULT_EMBEDDING_MODEL: &str = "qwen3-embedding-8b";
+const DEFAULT_EMBEDDING_REVISION: &str = "opencode-current";
+const DEFAULT_EMBEDDING_DIMENSIONS: usize = 4096;
+
 pub(crate) struct Config {
     pub(crate) output_dir: PathBuf,
     pub(crate) debug_save_spec: bool,
     pub(crate) memory: MemoryConfig,
 }
 
+#[derive(Clone)]
 pub(crate) struct MemoryConfig {
     pub(crate) embedding_endpoint: String,
     pub(crate) embedding_model_id: String,
@@ -32,19 +38,24 @@ impl Config {
         };
         let embedding_endpoint = env_string(
             "INDICATOR_AGENT_EMBEDDING_ENDPOINT",
-            "https://opencode.ai/inference/openai/v1/embeddings",
+            DEFAULT_EMBEDDING_ENDPOINT,
         )?;
         let embedding_model_id =
-            env_string("INDICATOR_AGENT_EMBEDDING_MODEL", "qwen3-embedding-8b")?;
-        let embedding_model_revision =
-            env_string("INDICATOR_AGENT_EMBEDDING_REVISION", "opencode-current")?;
+            env_string("INDICATOR_AGENT_EMBEDDING_MODEL", DEFAULT_EMBEDDING_MODEL)?;
+        let embedding_model_revision = env_string(
+            "INDICATOR_AGENT_EMBEDDING_REVISION",
+            DEFAULT_EMBEDDING_REVISION,
+        )?;
         let embedding_dimensions = env_parse(
             "INDICATOR_AGENT_EMBEDDING_DIMENSIONS",
-            4096usize,
+            DEFAULT_EMBEDDING_DIMENSIONS,
             "INDICATOR_AGENT_EMBEDDING_DIMENSIONS debe ser un entero positivo",
         )?;
         if embedding_dimensions == 0 {
             bail!("INDICATOR_AGENT_EMBEDDING_DIMENSIONS debe ser mayor que cero");
+        }
+        if embedding_dimensions > i32::MAX as usize {
+            bail!("INDICATOR_AGENT_EMBEDDING_DIMENSIONS excede el máximo admitido por LanceDB");
         }
         let embedding_timeout_seconds = env_parse(
             "INDICATOR_AGENT_EMBEDDING_TIMEOUT_SECONDS",
@@ -90,7 +101,9 @@ where
     T: std::str::FromStr,
 {
     match env::var(name) {
-        Ok(value) => value.parse().map_err(|_| anyhow::anyhow!(error_message)),
+        Ok(value) => value
+            .parse()
+            .map_err(|_| anyhow::anyhow!(error_message.to_owned())),
         Err(env::VarError::NotPresent) => Ok(default),
         Err(error) => Err(error).with_context(|| format!("no se pudo leer {name}")),
     }
@@ -122,10 +135,11 @@ mod tests {
     #[test]
     fn embedding_defaults_match_example_configuration() {
         assert_eq!(
-            "https://opencode.ai/inference/openai/v1/embeddings",
+            DEFAULT_EMBEDDING_ENDPOINT,
             "https://opencode.ai/inference/openai/v1/embeddings"
         );
-        assert_eq!("qwen3-embedding-8b", "qwen3-embedding-8b");
-        assert_eq!(4096, 4096);
+        assert_eq!(DEFAULT_EMBEDDING_MODEL, "qwen3-embedding-8b");
+        assert_eq!(DEFAULT_EMBEDDING_REVISION, "opencode-current");
+        assert_eq!(DEFAULT_EMBEDDING_DIMENSIONS, 4096);
     }
 }

@@ -7,7 +7,7 @@ las pruebas pasan.
 
 ## Requisitos
 
-- Rust (edition 2024)
+- Rust 1.95 or later (edition 2024)
 - Node.js 22.14 o posterior y npm
 - Credencial de OpenCode (`OPENCODE_API_KEY`)
 
@@ -19,6 +19,13 @@ export OPENCODE_API_KEY="..."
 export INDICATOR_AGENT_ENDPOINT="https://opencode.ai/inference/openai/v1/chat/completions"
 export INDICATOR_AGENT_MODEL="deepseek-v4.1-flash"
 export INDICATOR_AGENT_OUTPUT_DIR="generated_indicators"
+# Embeddings opcionales; los valores predeterminados son los de /example:
+export INDICATOR_AGENT_EMBEDDING_ENDPOINT="https://opencode.ai/inference/openai/v1/embeddings"
+export INDICATOR_AGENT_EMBEDDING_MODEL="qwen3-embedding-8b"
+export INDICATOR_AGENT_EMBEDDING_REVISION="opencode-current"
+export INDICATOR_AGENT_EMBEDDING_DIMENSIONS=4096
+# LanceDB local:
+export INDICATOR_AGENT_KNOWLEDGE_DB="data/knowledge.lancedb"
 # Solo para depuración; false por defecto:
 export INDICATOR_AGENT_DEBUG_SAVE_SPEC=false
 ```
@@ -28,6 +35,25 @@ OpenAI-compatible usado en `example/`. `INDICATOR_AGENT_ENDPOINT` y
 `INDICATOR_AGENT_MODEL` permiten cambiar endpoint y modelo. Las solicitudes
 incluyen el prompt del usuario y las etapas necesarias para generar y reparar
 el indicador.
+`memory_admin` recorre `src/memory/precharged` al iniciar, calcula SHA-256 por
+archivo TypeScript e indexa en la tabla `knowledge` de LanceDB los archivos
+nuevos o modificados. Los vectores usan `qwen3-embedding-8b` de OpenCode, 4096
+dimensiones y la revisión `opencode-current`, igual que `/example`. Los archivos
+sin cambios no se vuelven a enviar para embeddings; cambios de modelo, revisión
+o formato de fragmentos fuerzan la reindexación correspondiente. Los archivos
+eliminados se retiran del índice después de una sincronización correcta.
+Se admiten los overrides `INDICATOR_AGENT_EMBEDDING_REVISION`,
+`INDICATOR_AGENT_EMBEDDING_DIMENSIONS` y
+`INDICATOR_AGENT_EMBEDDING_TIMEOUT_SECONDS`; los valores predeterminados son los
+indicados arriba y 30 segundos, respectivamente.
+
+La base LanceDB local está en `data/knowledge.lancedb` por defecto; se puede
+cambiar con `INDICATOR_AGENT_KNOWLEDGE_DB`. Tras expandir la especificación,
+`memory_admin` busca fragmentos similares y los pasa a `specBuilder` como
+referencias no confiables. El código curado se envía al endpoint de embeddings
+en la primera indexación y cuando cambia; cada búsqueda envía también la
+especificación del indicador. Si la indexación o búsqueda falla, el agente
+continúa sin ese contexto. `data/knowledge.lancedb/` está excluido de Git.
 Con `INDICATOR_AGENT_DEBUG_SAVE_SPEC=true`, `master` guarda la especificación
 ampliada como `spec.json` en la carpeta del indicador inmediatamente después de
 generarla. El valor predeterminado es `false`; activarlo no cambia la validación
@@ -44,9 +70,12 @@ Cada ejecución recibe un `session_id`. Al terminar, guarda todos sus eventos en
 un único archivo `sessions/<session_id>/session.json`, tanto si finaliza con
 éxito como si es rechazada o falla. El archivo incluye el prompt, los outputs
 generados por cada etapa y los diagnósticos completos; no incluye la clave de
-API. El directorio y el archivo se crean con permisos privados en sistemas Unix,
-y `sessions/` está excluido de Git. Los eventos se mantienen en memoria y se
-persisten al final del flujo.
+API. También registra el recorrido de `memory_admin`: escaneo, archivos
+actualizados/sin cambios/eliminados, lotes y resultado de embeddings, y búsqueda
+con duración, cantidad y rutas de los fragmentos. No guarda el contenido fuente
+ni los vectores en esos eventos. El directorio y el archivo se crean con permisos
+privados en sistemas Unix, y `sessions/` está excluido de Git. Los eventos se
+mantienen en memoria y se persisten al final del flujo.
 
 ## Uso
 
@@ -60,8 +89,9 @@ También se puede escribir el prompt por entrada estándar:
 cargo run
 ```
 
-El `master` coordina los subagentes `Interpreter`, `specIndicator` y
-`specBuilder`, cada uno en su propio directorio bajo `src/subagents/`.
+El `master` coordina los subagentes `Interpreter`, `specIndicator`,
+`memory_admin` y `specBuilder`, cada uno en su propio directorio bajo
+`src/subagents/`.
 `Interpreter` rechaza peticiones que no solicitan un indicador o que no
 contienen una especificación mínima. `specIndicator` convierte la petición en
 un contrato estructurado que usa una o más series `O`, `H`, `L`, `C`, `V` o
