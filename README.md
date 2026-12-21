@@ -103,7 +103,7 @@ diagnósticos acotados cuando falla una prueba. No imprime la clave de API ni el
 contenido completo de los prompts o respuestas del modelo.
 
 Cada ejecución recibe un `session_id`. Al terminar, guarda todos sus eventos en
-`sessions/<session_id>/session.json` y una copia de `src/ui/report.html` como
+`sessions/<session_id>/session.json` y una copia de `src/report/report.html` como
 `sessions/<session_id>/timeline.html`, tanto si finaliza con éxito como si es
 rechazada o falla. El archivo de sesión incluye el prompt, los outputs generados
 por cada etapa y los diagnósticos completos; no incluye la clave de API. También

@@ -500,25 +500,27 @@
               bar.title = `${span.stage} · ${span.event.name}`;
               bar.style.left = `${left}%`;
               bar.style.width = span.marker ? "9px" : `${Math.min(width, 100 - left)}%`;
-              bar.style.top = `${7 + Math.min(track, 2) * 15}px`;
+              bar.style.top = `${7 + track * 18}px`;
               bar.addEventListener("click", () => showDetails(span));
               plot.append(bar);
             }
+            plot.style.height = `${Math.max(64, 12 + trackEnds.length * 18)}px`;
             row.append(plot);
             root.append(row);
           }
           document.getElementById("timeline").replaceWith(root);
           root.id = "timeline";
-          if (state.selected) {
-            const selectedId = state.selected.id;
-            state.selected = spans.find(span => span.id === selectedId) ?? null;
-          }
         }
 
         const embeddedSnapshot = document.getElementById("session-snapshot").textContent.trim();
         const hasEmbeddedSnapshot = embeddedSnapshot.length > 0;
         function loadSession(session, sourceName) {
           const normalized = normalizeSession(session);
+          state.selected = null;
+          detailCard.hidden = true;
+          details.replaceChildren(
+            html("div", "detail-placeholder", "Selecciona un tramo o marcador para inspeccionar sus datos.")
+          );
           state.session = normalized.session;
           state.events = normalized.events;
           state.startedAt = normalized.startedAt;

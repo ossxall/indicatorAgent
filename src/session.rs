@@ -2,7 +2,7 @@ use serde::Serialize;
 use serde_json::{Map, Value};
 use std::{
     fs::{self, OpenOptions},
-    io::Write,
+    io::{self, Write},
     path::{Path, PathBuf},
     sync::{
         Arc, Mutex,
@@ -12,7 +12,8 @@ use std::{
 };
 
 static NEXT_SESSION: AtomicU64 = AtomicU64::new(0);
-const TIMELINE_HTML: &[u8] = include_bytes!("ui/report.html");
+static NEXT_STAGING_DIRECTORY: AtomicU64 = AtomicU64::new(0);
+const TIMELINE_HTML: &[u8] = include_bytes!("report/report.html");
 const SESSION_SNAPSHOT_PLACEHOLDER: &str =
     r#"<script id="session-snapshot" type="application/json"></script>"#;
 
@@ -130,9 +131,8 @@ impl SessionLogger {
     }
 
     pub(crate) fn finish(&self, status: &str) {
-        let finished_at_unix_ms = now_unix_ms();
         let mut document = self.lock();
-        document.finished_at_unix_ms = Some(finished_at_unix_ms);
+        document.finished_at_unix_ms = Some(now_unix_ms());
         document.status = Some(status.to_owned());
     }
 
@@ -162,40 +162,20 @@ impl SessionLogger {
         let timeline_html = format!(
             "{timeline_before}<script id=\"session-snapshot\" type=\"application/json\">{session_json}</script>{timeline_after}"
         );
+        fs::create_dir_all(sessions_root)?;
+
+        // Publish the JSON and HTML together by preparing both in a private
+        // directory and atomically renaming that directory into place.
+        let staging = create_staging_directory(sessions_root)?;
+        write_private_file(&staging.path.join("session.json"), &document)?;
+        write_private_file(
+            &staging.path.join("timeline.html"),
+            timeline_html.as_bytes(),
+        )?;
+
         let session_dir = sessions_root.join(self.id());
-        fs::create_dir_all(&session_dir)?;
-
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            fs::set_permissions(&session_dir, fs::Permissions::from_mode(0o700))?;
-        }
-
+        fs::rename(&staging.path, &session_dir)?;
         let path = session_dir.join("session.json");
-        let mut file = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&path)?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            file.set_permissions(fs::Permissions::from_mode(0o600))?;
-        }
-        file.write_all(&document)?;
-        file.sync_all()?;
-
-        let timeline_path = session_dir.join("timeline.html");
-        let mut timeline_file = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(timeline_path)?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            timeline_file.set_permissions(fs::Permissions::from_mode(0o600))?;
-        }
-        timeline_file.write_all(timeline_html.as_bytes())?;
-        timeline_file.sync_all()?;
         Ok(path)
     }
 
@@ -204,6 +184,65 @@ impl SessionLogger {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
+}
+
+struct StagingDirectory {
+    path: PathBuf,
+}
+
+impl Drop for StagingDirectory {
+    fn drop(&mut self) {
+        // On success the directory has already been renamed. On any failure,
+        // remove only the unique staging directory created by this call.
+        let _ = fs::remove_dir_all(&self.path);
+    }
+}
+
+fn create_staging_directory(sessions_root: &Path) -> io::Result<StagingDirectory> {
+    for _ in 0..100 {
+        let sequence = NEXT_STAGING_DIRECTORY.fetch_add(1, Ordering::Relaxed);
+        let path = sessions_root.join(format!(
+            ".session-{}-{sequence:016x}.tmp",
+            std::process::id()
+        ));
+        match create_private_directory(&path) {
+            Ok(()) => return Ok(StagingDirectory { path }),
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(error) => return Err(error),
+        }
+    }
+
+    Err(io::Error::new(
+        io::ErrorKind::AlreadyExists,
+        "could not allocate a unique session staging directory",
+    ))
+}
+
+fn create_private_directory(path: &Path) -> io::Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        let mut builder = fs::DirBuilder::new();
+        builder.mode(0o700).create(path)
+    }
+    #[cfg(not(unix))]
+    {
+        fs::create_dir(path)
+    }
+}
+
+fn write_private_file(path: &Path, contents: &[u8]) -> io::Result<()> {
+    let mut options = OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+
+    let mut file = options.open(path)?;
+    file.write_all(contents)?;
+    file.sync_all()
 }
 
 fn now_unix_ms() -> u128 {
@@ -281,6 +320,43 @@ mod tests {
         assert_eq!(embedded, saved);
         assert!(timeline.contains(r"\u003c/script> generated source"));
         assert_eq!(fs::read_dir(path.parent().unwrap()).unwrap().count(), 2);
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(
+                fs::metadata(path.parent().unwrap())
+                    .unwrap()
+                    .permissions()
+                    .mode()
+                    & 0o077,
+                0
+            );
+            for file in ["session.json", "timeline.html"] {
+                assert_eq!(
+                    fs::metadata(path.parent().unwrap().join(file))
+                        .unwrap()
+                        .permissions()
+                        .mode()
+                        & 0o077,
+                    0
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn failed_publish_cleans_up_staging_directory() {
+        let root = tempfile::tempdir().unwrap();
+        let session = SessionLogger::new();
+        let session_dir = root.path().join(session.id());
+        fs::create_dir(&session_dir).unwrap();
+        fs::write(session_dir.join("existing"), b"keep").unwrap();
+
+        assert!(session.persist_to(root.path()).is_err());
+        assert_eq!(fs::read(session_dir.join("existing")).unwrap(), b"keep");
+        assert_eq!(fs::read_dir(root.path()).unwrap().count(), 1);
+        assert_eq!(fs::read_dir(&session_dir).unwrap().count(), 1);
     }
 
     #[test]
