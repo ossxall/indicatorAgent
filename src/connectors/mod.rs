@@ -1,15 +1,15 @@
+mod opencode;
+mod openrouter;
+
+pub(crate) use opencode::EmbeddingClient;
+
 use crate::session::SessionLogger;
 use anyhow::{Context, Result, bail};
-use reqwest::Client;
+use reqwest::RequestBuilder;
 use serde::Serialize;
 use serde_json::Value;
-use std::{
-    env,
-    time::{Duration, Instant},
-};
+use std::{env, time::Instant};
 
-const DEFAULT_ENDPOINT: &str = "https://opencode.ai/inference/openai/v1/chat/completions";
-const DEFAULT_MODEL: &str = "gpt-6-luna";
 const MAX_RESPONSE_BYTES: usize = 1_048_576;
 const DEFAULT_REASONING_MAX_TOKENS: u32 = 4_096;
 const RETRY_REASONING_MAX_TOKENS: u32 = 1_024;
@@ -22,54 +22,98 @@ const SPEC_REPAIR_RETRY_REASONING_MAX_TOKENS: u32 = 768;
 const TEST_REPAIR_REASONING_MAX_TOKENS: u32 = 1_024;
 const TEST_REPAIR_RETRY_REASONING_MAX_TOKENS: u32 = 512;
 
+pub(crate) fn env_string(name: &str, default: &str) -> Result<String> {
+    match env::var(name) {
+        Ok(value) if !value.trim().is_empty() => Ok(value),
+        Ok(_) => bail!("{name} no puede estar vacío"),
+        Err(env::VarError::NotPresent) => Ok(default.to_owned()),
+        Err(error) => Err(error).with_context(|| format!("no se pudo leer {name}")),
+    }
+}
+
+fn optional_env(name: &str) -> Result<Option<String>> {
+    match env::var(name) {
+        Ok(value) if !value.trim().is_empty() => Ok(Some(value)),
+        Ok(_) => bail!("{name} no puede estar vacío"),
+        Err(env::VarError::NotPresent) => Ok(None),
+        Err(error) => Err(error).with_context(|| format!("no se pudo leer {name}")),
+    }
+}
+
 #[derive(Clone)]
-pub(crate) struct LlmClient {
-    client: Client,
-    endpoint: String,
-    api_key: String,
-    model: String,
+pub(crate) struct AiClient {
+    provider: ChatProvider,
 }
 
-#[derive(Serialize)]
-struct ChatRequest<'a> {
-    model: &'a str,
-    messages: [ChatMessage<'a>; 2],
-    temperature: f32,
-    max_tokens: u32,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    reasoning_max_tokens: Option<u32>,
+#[derive(Clone)]
+enum ChatProvider {
+    OpenCode(opencode::Connector),
+    OpenRouter(openrouter::Connector),
 }
 
-#[derive(Serialize)]
-struct ChatMessage<'a> {
-    role: &'a str,
-    content: &'a str,
-}
-
-impl LlmClient {
-    pub(crate) fn from_env() -> Result<Self> {
-        let api_key = env::var("OPENCODE_API_KEY")
-            .context("define OPENCODE_API_KEY para habilitar OpenCode")?;
-        if api_key.trim().is_empty() {
-            bail!("OPENCODE_API_KEY no puede estar vacía");
+impl ChatProvider {
+    fn id(&self) -> &'static str {
+        match self {
+            Self::OpenCode(_) => "OpenCode",
+            Self::OpenRouter(_) => "OpenRouter",
         }
+    }
 
-        let endpoint =
-            env::var("INDICATOR_AGENT_ENDPOINT").unwrap_or_else(|_| DEFAULT_ENDPOINT.to_owned());
-        let model = env::var("INDICATOR_AGENT_MODEL").unwrap_or_else(|_| DEFAULT_MODEL.to_owned());
-        eprintln!("[indicator-agent] OpenCode configured (model={model})");
+    fn model(&self) -> &str {
+        match self {
+            Self::OpenCode(provider) => provider.model(),
+            Self::OpenRouter(provider) => provider.model(),
+        }
+    }
 
-        Ok(Self {
-            client: Client::builder()
-                .timeout(Duration::from_secs(120))
-                .no_proxy()
-                .redirect(reqwest::redirect::Policy::none())
-                .build()
-                .context("no se pudo crear el cliente HTTP")?,
-            endpoint,
-            api_key,
-            model,
-        })
+    fn request(&self, request: &ChatRequest<'_>) -> RequestBuilder {
+        match self {
+            Self::OpenCode(provider) => provider.request(request),
+            Self::OpenRouter(provider) => provider.request(request),
+        }
+    }
+}
+
+#[derive(Serialize)]
+pub(super) struct ChatRequest<'a> {
+    pub(super) model: &'a str,
+    pub(super) messages: [ChatMessage<'a>; 2],
+    pub(super) temperature: f32,
+    pub(super) max_tokens: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) reasoning_max_tokens: Option<u32>,
+}
+
+#[derive(Serialize)]
+pub(super) struct ChatMessage<'a> {
+    pub(super) role: &'a str,
+    pub(super) content: &'a str,
+}
+
+impl AiClient {
+    pub(crate) fn from_env() -> Result<Self> {
+        let provider_name = env_string("INDICATOR_AGENT_PROVIDER", "opencode")?;
+        let endpoint = optional_env("INDICATOR_AGENT_ENDPOINT")?;
+        let model = optional_env("INDICATOR_AGENT_MODEL")?;
+        let provider = match provider_name.trim().to_ascii_lowercase().as_str() {
+            "opencode" => ChatProvider::OpenCode(opencode::Connector::from_env(
+                endpoint.as_deref(),
+                model.as_deref(),
+            )?),
+            "openrouter" => ChatProvider::OpenRouter(openrouter::Connector::from_env(
+                endpoint.as_deref(),
+                model.as_deref(),
+            )?),
+            _ => bail!(
+                "INDICATOR_AGENT_PROVIDER debe ser opencode u openrouter (recibido: {provider_name})"
+            ),
+        };
+        eprintln!(
+            "[indicator-agent] {} configured (model={})",
+            provider.id(),
+            provider.model()
+        );
+        Ok(Self { provider })
     }
 
     pub(crate) async fn complete(
@@ -87,7 +131,7 @@ impl LlmClient {
             None,
             Some(format!(
                 "model={}, system_prompt={} caracteres, user_prompt={} caracteres",
-                self.model,
+                self.provider.model(),
                 system.chars().count(),
                 user.chars().count()
             )),
@@ -120,19 +164,23 @@ impl LlmClient {
 
     async fn complete_inner(&self, phase: &str, system: &str, user: &str) -> Result<String> {
         let started = Instant::now();
-        let reasoning_max_tokens = reasoning_budget_for_model(&self.model, phase);
+        let provider_name = self.provider.id();
+        let model = self.provider.model();
+        let reasoning_max_tokens = match &self.provider {
+            ChatProvider::OpenCode(_) => reasoning_budget_for_model(model, phase),
+            ChatProvider::OpenRouter(_) => None,
+        };
         let reasoning_max_tokens_label = reasoning_max_tokens.map_or_else(
             || "not sent".to_owned(),
             |max_tokens| max_tokens.to_string(),
         );
         eprintln!(
-            "[indicator-agent] OpenCode request started: {phase} (model={}, system_prompt={} characters, user_prompt={} characters, reasoning_max_tokens={reasoning_max_tokens_label})",
-            self.model,
+            "[indicator-agent] {provider_name} request started: {phase} (model={model}, system_prompt={} characters, user_prompt={} characters, reasoning_max_tokens={reasoning_max_tokens_label})",
             system.chars().count(),
             user.chars().count()
         );
         let request = ChatRequest {
-            model: &self.model,
+            model,
             messages: [
                 ChatMessage {
                     role: "system",
@@ -148,10 +196,8 @@ impl LlmClient {
             reasoning_max_tokens,
         };
         let mut response = self
-            .client
-            .post(&self.endpoint)
-            .bearer_auth(&self.api_key)
-            .json(&request)
+            .provider
+            .request(&request)
             .send()
             .await
             .map_err(|error| {
@@ -163,11 +209,11 @@ impl LlmClient {
                     "request"
                 };
                 eprintln!(
-                    "[indicator-agent] OpenCode request failed: {phase} ({category}, {:.1}s)",
+                    "[indicator-agent] {provider_name} request failed: {phase} ({category}, {:.1}s)",
                     started.elapsed().as_secs_f64()
                 );
                 anyhow::anyhow!(
-                    "falló la conexión con OpenCode ({category}): {}",
+                    "falló la conexión con {provider_name} ({category}): {}",
                     error.without_url()
                 )
             })?;
@@ -175,13 +221,13 @@ impl LlmClient {
         if !status.is_success() {
             let diagnostic = describe_http_error_body(&mut response).await;
             eprintln!(
-                "[indicator-agent] OpenCode request failed: {phase} (HTTP {status}, {:.1}s, {diagnostic})",
+                "[indicator-agent] {provider_name} request failed: {phase} (HTTP {status}, {:.1}s, {diagnostic})",
                 started.elapsed().as_secs_f64(),
             );
             bail!("el proveedor IA respondió con HTTP {status}: {diagnostic}");
         }
         eprintln!(
-            "[indicator-agent] OpenCode response headers received: {phase} (HTTP {status}, content_length={:?})",
+            "[indicator-agent] {provider_name} response headers received: {phase} (HTTP {status}, content_length={:?})",
             response.content_length()
         );
         if response
@@ -189,7 +235,7 @@ impl LlmClient {
             .is_some_and(|length| length > MAX_RESPONSE_BYTES as u64)
         {
             eprintln!(
-                "[indicator-agent] OpenCode response rejected: {phase} (declared size exceeds {} bytes)",
+                "[indicator-agent] {provider_name} response rejected: {phase} (declared size exceeds {} bytes)",
                 MAX_RESPONSE_BYTES
             );
             bail!("la respuesta del proveedor IA supera el tamaño permitido");
@@ -200,7 +246,7 @@ impl LlmClient {
                 Ok(chunk) => chunk,
                 Err(error) => {
                     eprintln!(
-                        "[indicator-agent] OpenCode response read failed: {phase} ({error}, {:.1}s)",
+                        "[indicator-agent] {provider_name} response read failed: {phase} ({error}, {:.1}s)",
                         started.elapsed().as_secs_f64()
                     );
                     return Err(error).context("no se pudo leer la respuesta del proveedor IA");
@@ -209,7 +255,7 @@ impl LlmClient {
             let Some(chunk) = chunk else { break };
             if bytes.len().saturating_add(chunk.len()) > MAX_RESPONSE_BYTES {
                 eprintln!(
-                    "[indicator-agent] OpenCode response rejected: {phase} (streamed size exceeds {} bytes)",
+                    "[indicator-agent] {provider_name} response rejected: {phase} (streamed size exceeds {} bytes)",
                     MAX_RESPONSE_BYTES
                 );
                 bail!("la respuesta del proveedor IA supera el tamaño permitido");
@@ -217,15 +263,17 @@ impl LlmClient {
             bytes.extend_from_slice(&chunk);
         }
         eprintln!(
-            "[indicator-agent] OpenCode response body received: {phase} ({} bytes)",
+            "[indicator-agent] {provider_name} response body received: {phase} ({} bytes)",
             bytes.len()
         );
         let response: Value = match serde_json::from_slice(&bytes)
-            .with_context(|| format!("respuesta OpenCode no válida durante {phase}"))
+            .with_context(|| format!("respuesta de {provider_name} no válida durante {phase}"))
         {
             Ok(response) => response,
             Err(error) => {
-                eprintln!("[indicator-agent] OpenCode response JSON invalid: {phase}: {error:#}");
+                eprintln!(
+                    "[indicator-agent] {provider_name} response JSON invalid: {phase}: {error:#}"
+                );
                 return Err(error);
             }
         };
@@ -249,26 +297,26 @@ impl LlmClient {
         let Some(content) = content else {
             let diagnostic = describe_response(&response);
             eprintln!(
-                "[indicator-agent] OpenCode response had no usable text: {phase} (elapsed={:.1}s, response_bytes={}, usage={}, {diagnostic})",
+                "[indicator-agent] {provider_name} response had no usable text: {phase} (elapsed={:.1}s, response_bytes={}, usage={}, {diagnostic})",
                 started.elapsed().as_secs_f64(),
                 bytes.len(),
                 describe_usage(&response)
             );
             bail!(
-                "OpenCode devolvió una respuesta sin contenido de texto durante {phase}: {diagnostic}"
+                "{provider_name} devolvió una respuesta sin contenido de texto durante {phase}: {diagnostic}"
             );
         };
         if finish_reason == "length" {
             eprintln!(
-                "[indicator-agent] OpenCode response truncated: {phase} (finish_reason=length, content={} characters, elapsed={:.1}s, usage={})",
+                "[indicator-agent] {provider_name} response truncated: {phase} (finish_reason=length, content={} characters, elapsed={:.1}s, usage={})",
                 content.chars().count(),
                 started.elapsed().as_secs_f64(),
                 describe_usage(&response)
             );
-            bail!("OpenCode truncó la respuesta durante {phase} (finish_reason=length)");
+            bail!("{provider_name} truncó la respuesta durante {phase} (finish_reason=length)");
         }
         eprintln!(
-            "[indicator-agent] OpenCode request completed: {phase} (choices={choices}, finish_reason={finish_reason}, content={} characters, elapsed={:.1}s, usage={})",
+            "[indicator-agent] {provider_name} request completed: {phase} (choices={choices}, finish_reason={finish_reason}, content={} characters, elapsed={:.1}s, usage={})",
             content.chars().count(),
             started.elapsed().as_secs_f64(),
             describe_usage(&response)

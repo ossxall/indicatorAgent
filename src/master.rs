@@ -1,5 +1,5 @@
 use crate::{
-    llm::LlmClient,
+    connectors::AiClient,
     session::SessionLogger,
     subagents::{
         interpreter::{self, Interpretation},
@@ -26,7 +26,7 @@ pub(crate) enum RunOutcome {
 
 /// Coordinates the agents and commits generated artifacts only after validation.
 pub(crate) async fn run(
-    llm: &LlmClient,
+    llm: &AiClient,
     user_prompt: &str,
     output_dir: &Path,
     debug_save_spec: bool,
@@ -97,7 +97,7 @@ pub(crate) async fn run(
 }
 
 async fn run_inner(
-    llm: &LlmClient,
+    llm: &AiClient,
     user_prompt: &str,
     output_dir: &Path,
     debug_save_spec: bool,

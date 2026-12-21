@@ -1,5 +1,6 @@
 use crate::{
-    config::MemoryConfig, session::SessionLogger, subagents::spec_indicator::IndicatorSpec,
+    config::MemoryConfig, connectors::EmbeddingClient, session::SessionLogger,
+    subagents::spec_indicator::IndicatorSpec,
 };
 use anyhow::{Context, Result, bail};
 use futures_util::TryStreamExt;
@@ -15,18 +16,17 @@ use lancedb::{
     query::{ExecutableQuery, QueryBase, Select},
     table::Table,
 };
-use reqwest::Client;
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use sha2::{Digest, Sha256};
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
-    env, fs,
+    fs,
     path::{Path, PathBuf},
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
     },
-    time::{Duration, Instant},
+    time::Instant,
 };
 
 const TABLE_NAME: &str = "knowledge";
@@ -34,9 +34,7 @@ const SOURCE_ROOT: &str = "src/memory/precharged";
 const PIPELINE_VERSION: u32 = 1;
 const MAX_SOURCE_FILE_BYTES: usize = 1_048_576;
 const MAX_CHUNK_BYTES: usize = 12_000;
-const MAX_EMBEDDING_INPUT_BYTES: usize = 16_384;
 const MAX_EMBEDDING_BATCH_SIZE: usize = 64;
-const MAX_EMBEDDING_RESPONSE_BYTES: usize = 4 * 1024 * 1024;
 const MAX_QUERY_BYTES: usize = 12_000;
 const MAX_RETRIEVED_FRAGMENTS: usize = 5;
 const MAX_RETRIEVED_CONTEXT_CHARS: usize = 18_000;
@@ -46,6 +44,7 @@ const MAX_COSINE_DISTANCE: f32 = 0.65;
 pub(crate) struct MemoryAdmin {
     table: Table,
     embeddings: EmbeddingClient,
+    memory_config: MemoryConfig,
     source_root: PathBuf,
     retrieval_enabled: AtomicBool,
 }
@@ -86,40 +85,9 @@ struct IndexReport {
     chunks: usize,
 }
 
-struct EmbeddingClient {
-    config: MemoryConfig,
-    api_key: String,
-    client: Client,
-}
-
-#[derive(Serialize)]
-struct EmbeddingRequest<'a> {
-    model: &'a str,
-    input: &'a [String],
-    encoding_format: &'static str,
-}
-
-#[derive(Deserialize)]
-struct EmbeddingResponse {
-    model: String,
-    data: Vec<EmbeddingDatum>,
-}
-
-#[derive(Deserialize)]
-struct EmbeddingDatum {
-    index: usize,
-    embedding: Vec<f32>,
-}
-
 impl MemoryAdmin {
     pub(crate) async fn open(config: &MemoryConfig) -> Result<Self> {
-        let api_key = env::var("OPENCODE_API_KEY")
-            .context("define OPENCODE_API_KEY para habilitar embeddings de knowledge")?;
-        if api_key.trim().is_empty() {
-            bail!("OPENCODE_API_KEY no puede estar vacía");
-        }
-
-        let embeddings = EmbeddingClient::new(config.clone(), api_key)?;
+        let embeddings = EmbeddingClient::from_env(config)?;
         if let Some(parent) = config.database_path.parent() {
             fs::create_dir_all(parent)
                 .with_context(|| format!("no se pudo crear el directorio {}", parent.display()))?;
@@ -139,6 +107,7 @@ impl MemoryAdmin {
         Ok(Self {
             table,
             embeddings,
+            memory_config: config.clone(),
             source_root,
             retrieval_enabled: AtomicBool::new(true),
         })
@@ -176,7 +145,7 @@ impl MemoryAdmin {
                     report.unchanged_files,
                     report.removed_files,
                     report.chunks,
-                    self.embeddings.config.embedding_model_id
+                    self.embeddings.model_id()
                 );
                 eprintln!("[indicator-agent] memory_admin sync completed ({details})");
                 session.record(
@@ -416,7 +385,6 @@ impl MemoryAdmin {
             None,
         );
         let vectors = self
-            .embeddings
             .embed_in_batches(&embedding_inputs, session, "index")
             .await?;
         if vectors.len() != embedding_inputs.len() {
@@ -442,7 +410,7 @@ impl MemoryAdmin {
                 self.embeddings.model_revision(),
                 &file.chunks,
                 file_vectors,
-                self.embeddings.config.embedding_dimensions,
+                self.memory_config.embedding_dimensions,
             )?;
             self.table
                 .add(batch)
@@ -580,7 +548,6 @@ impl MemoryAdmin {
 
         let query_text = bounded_query(spec);
         let mut query_vectors = self
-            .embeddings
             .embed_in_batches(&[query_text], session, "query")
             .await?;
         let query_vector = query_vectors
@@ -750,29 +717,7 @@ impl MemoryAdmin {
     }
 }
 
-impl EmbeddingClient {
-    fn new(config: MemoryConfig, api_key: String) -> Result<Self> {
-        let client = Client::builder()
-            .timeout(Duration::from_secs(config.embedding_timeout_seconds))
-            .no_proxy()
-            .redirect(reqwest::redirect::Policy::none())
-            .build()
-            .context("no se pudo inicializar el cliente de embeddings de OpenCode")?;
-        Ok(Self {
-            config,
-            api_key,
-            client,
-        })
-    }
-
-    fn model_id(&self) -> &str {
-        &self.config.embedding_model_id
-    }
-
-    fn model_revision(&self) -> &str {
-        &self.config.embedding_model_revision
-    }
-
+impl MemoryAdmin {
     async fn embed_in_batches(
         &self,
         inputs: &[String],
@@ -802,7 +747,7 @@ impl EmbeddingClient {
         let details = format!(
             "purpose={purpose}, batch={batch_index}/{batch_count}, inputs={}, model={}",
             inputs.len(),
-            self.config.embedding_model_id
+            self.embeddings.model_id()
         );
         session.record(
             "memory_admin/embedding",
@@ -843,95 +788,12 @@ impl EmbeddingClient {
     }
 
     async fn embed_inner(&self, inputs: &[String]) -> Result<Vec<Vec<f32>>> {
-        if inputs.is_empty() {
-            return Ok(Vec::new());
-        }
-        if inputs.len() > MAX_EMBEDDING_BATCH_SIZE
-            || inputs
-                .iter()
-                .any(|input| input.trim().is_empty() || input.len() > MAX_EMBEDDING_INPUT_BYTES)
-        {
-            bail!("entrada de embeddings vacía o fuera de los límites admitidos");
-        }
-
         eprintln!(
             "[indicator-agent] memory_admin requesting {} embedding(s) (model={})",
             inputs.len(),
-            self.config.embedding_model_id
+            self.embeddings.model_id()
         );
-        let mut response = self
-            .client
-            .post(&self.config.embedding_endpoint)
-            .bearer_auth(&self.api_key)
-            .json(&EmbeddingRequest {
-                model: &self.config.embedding_model_id,
-                input: inputs,
-                encoding_format: "float",
-            })
-            .send()
-            .await
-            .context("el endpoint de embeddings de OpenCode no está disponible")?;
-        let status = response.status();
-        if !status.is_success() {
-            bail!("el endpoint de embeddings de OpenCode respondió HTTP {status}");
-        }
-        if response
-            .content_length()
-            .is_some_and(|length| length > MAX_EMBEDDING_RESPONSE_BYTES as u64)
-        {
-            bail!("la respuesta de embeddings supera el tamaño permitido");
-        }
-        let mut body = Vec::new();
-        while let Some(chunk) = response
-            .chunk()
-            .await
-            .context("no se pudo leer la respuesta de embeddings")?
-        {
-            if body.len().saturating_add(chunk.len()) > MAX_EMBEDDING_RESPONSE_BYTES {
-                bail!("la respuesta de embeddings supera el tamaño permitido");
-            }
-            body.extend_from_slice(&chunk);
-        }
-        let mut response: EmbeddingResponse =
-            serde_json::from_slice(&body).context("respuesta de embeddings no válida")?;
-        if response.data.len() != inputs.len() || response.model != self.config.embedding_model_id {
-            bail!("la respuesta de embeddings no coincide con la petición");
-        }
-        response.data.sort_by_key(|item| item.index);
-        if response
-            .data
-            .iter()
-            .enumerate()
-            .any(|(index, item)| item.index != index)
-        {
-            bail!("la respuesta de embeddings contiene índices inválidos");
-        }
-
-        response
-            .data
-            .into_iter()
-            .map(|item| {
-                if item.embedding.len() != self.config.embedding_dimensions
-                    || item.embedding.iter().any(|value| !value.is_finite())
-                {
-                    bail!("el vector devuelto tiene dimensiones o valores no válidos");
-                }
-                let norm = item
-                    .embedding
-                    .iter()
-                    .map(|value| f64::from(*value) * f64::from(*value))
-                    .sum::<f64>()
-                    .sqrt();
-                if !norm.is_finite() || norm <= f64::EPSILON {
-                    bail!("el proveedor devolvió un vector de embedding nulo");
-                }
-                Ok(item
-                    .embedding
-                    .into_iter()
-                    .map(|value| (f64::from(value) / norm) as f32)
-                    .collect())
-            })
-            .collect()
+        self.embeddings.embed(inputs).await
     }
 }
 
@@ -1418,6 +1280,7 @@ mod tests {
         let admin = MemoryAdmin {
             table,
             embeddings,
+            memory_config: config.clone(),
             source_root,
             retrieval_enabled: AtomicBool::new(true),
         };

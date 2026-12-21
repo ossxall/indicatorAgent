@@ -1,4 +1,4 @@
-use crate::{llm::LlmClient, session::SessionLogger};
+use crate::{connectors::AiClient, session::SessionLogger};
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 use std::time::Instant;
@@ -144,7 +144,7 @@ pub(crate) struct OutputSpec {
 }
 
 pub(crate) async fn expand(
-    llm: &LlmClient,
+    llm: &AiClient,
     user_prompt: &str,
     interpreted_specification: &str,
     session: &SessionLogger,
@@ -190,7 +190,7 @@ pub(crate) async fn expand(
 }
 
 async fn expand_inner(
-    llm: &LlmClient,
+    llm: &AiClient,
     user_prompt: &str,
     interpreted_specification: &str,
     session: &SessionLogger,

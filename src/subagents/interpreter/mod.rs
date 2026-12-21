@@ -1,4 +1,4 @@
-use crate::{llm::LlmClient, session::SessionLogger};
+use crate::{connectors::AiClient, session::SessionLogger};
 use anyhow::{Context, Result};
 use serde::Deserialize;
 use std::time::Instant;
@@ -36,7 +36,7 @@ pub(crate) enum Interpretation {
 }
 
 pub(crate) async fn interpret(
-    llm: &LlmClient,
+    llm: &AiClient,
     prompt: &str,
     session: &SessionLogger,
 ) -> Result<Interpretation> {
@@ -84,7 +84,7 @@ pub(crate) async fn interpret(
 }
 
 async fn interpret_inner(
-    llm: &LlmClient,
+    llm: &AiClient,
     prompt: &str,
     session: &SessionLogger,
 ) -> Result<Interpretation> {

@@ -1,5 +1,5 @@
 use crate::{
-    llm::LlmClient,
+    connectors::AiClient,
     session::SessionLogger,
     subagents::spec_indicator::{self, IndicatorSpec, TestProperty},
 };
@@ -138,7 +138,7 @@ pub(crate) fn save_expanded_spec(output_dir: &Path, spec: &IndicatorSpec) -> Res
 }
 
 pub(crate) async fn build_and_test(
-    llm: &LlmClient,
+    llm: &AiClient,
     initial_spec: &IndicatorSpec,
     knowledge_context: Option<&str>,
     session: &SessionLogger,
@@ -470,7 +470,7 @@ pub(crate) async fn build_and_test(
 }
 
 async fn revise_spec(
-    llm: &LlmClient,
+    llm: &AiClient,
     spec: &IndicatorSpec,
     previous_failure_context: &str,
     preserve_test_properties: bool,
@@ -514,7 +514,7 @@ async fn revise_spec(
 }
 
 async fn repair_test_properties(
-    llm: &LlmClient,
+    llm: &AiClient,
     spec: &IndicatorSpec,
     source: &str,
     tests: &str,

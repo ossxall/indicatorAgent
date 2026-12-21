@@ -1,5 +1,5 @@
 mod config;
-mod llm;
+mod connectors;
 mod master;
 mod session;
 mod subagents;
@@ -128,7 +128,7 @@ async fn run(session: &SessionLogger) -> Result<master::RunOutcome> {
         config.debug_save_spec
     );
     session.record("llm/configuration", "started", None, None, None, None, None);
-    let llm = match llm::LlmClient::from_env() {
+    let llm = match connectors::AiClient::from_env() {
         Ok(llm) => {
             session.record(
                 "llm/configuration",

@@ -9,15 +9,23 @@ las pruebas pasan.
 
 - Rust 1.95 or later (edition 2024)
 - Node.js 22.14 o posterior y npm
-- Credencial de OpenCode (`OPENCODE_API_KEY`)
+- Credencial del proveedor de chat elegido: OpenCode (`OPENCODE_API_KEY`) u
+  OpenRouter (`OPENROUTER_API_KEY`). OpenCode también es necesario para Qwen
+  embeddings.
 
 ## Configuración
 
 ```sh
 export OPENCODE_API_KEY="..."
-# Opcionales:
-export INDICATOR_AGENT_ENDPOINT="https://opencode.ai/inference/openai/v1/chat/completions"
+export INDICATOR_AGENT_PROVIDER="opencode" # opencode u openrouter
 export INDICATOR_AGENT_MODEL="deepseek-v4.1-flash"
+# Opcionales: endpoint genérico o específico para cada proveedor:
+# export INDICATOR_AGENT_ENDPOINT="https://opencode.ai/inference/openai/v1/chat/completions"
+# export INDICATOR_AGENT_OPENROUTER_ENDPOINT="https://openrouter.ai/api/v1/chat/completions"
+# export INDICATOR_AGENT_OPENROUTER_MODEL="deepseek/deepseek-v4.1-flash-1214"
+# Para usar OpenRouter, configura también OPENROUTER_API_KEY y
+# INDICATOR_AGENT_PROVIDER=openrouter.
+# export INDICATOR_AGENT_OPENROUTER_MAX_OUTPUT_TOKENS=4096
 export INDICATOR_AGENT_OUTPUT_DIR="generated_indicators"
 # Embeddings opcionales; los valores predeterminados son los de /example:
 export INDICATOR_AGENT_EMBEDDING_ENDPOINT="https://opencode.ai/inference/openai/v1/embeddings"
@@ -30,11 +38,19 @@ export INDICATOR_AGENT_KNOWLEDGE_DB="data/knowledge.lancedb"
 export INDICATOR_AGENT_DEBUG_SAVE_SPEC=false
 ```
 
-El agente usa OpenCode con DeepSeek V4.1 Flash por defecto, mediante el endpoint
-OpenAI-compatible usado en `example/`. `INDICATOR_AGENT_ENDPOINT` y
-`INDICATOR_AGENT_MODEL` permiten cambiar endpoint y modelo. Las solicitudes
-incluyen el prompt del usuario y las etapas necesarias para generar y reparar
-el indicador.
+`src/connectors/` proporciona la API interna normalizada de chat y embeddings.
+El agente elige OpenCode por defecto (DeepSeek V4.1 Flash) u OpenRouter mediante
+`INDICATOR_AGENT_PROVIDER`; `INDICATOR_AGENT_MODEL` cambia el modelo elegido
+(por ejemplo, `deepseek-v4.1-flash` o `gpt-6-luna` en OpenCode). OpenRouter usa
+por defecto `deepseek/deepseek-v4.1-flash-1214`, como en `/example/`.
+`INDICATOR_AGENT_ENDPOINT` permite reemplazar el endpoint del proveedor activo;
+también existen `INDICATOR_AGENT_OPENCODE_ENDPOINT` y
+`INDICATOR_AGENT_OPENROUTER_ENDPOINT` para configurar cada adaptador por
+separado. Todas las etapas del agente master y sus subagentes usan la misma API
+de chat. Los embeddings se envían a OpenCode con Qwen
+(`qwen3-embedding-8b`) a través de la API de conectores, independientemente del
+proveedor de chat. Las solicitudes incluyen el prompt del usuario y las etapas
+necesarias para generar y reparar el indicador.
 `memory_admin` recorre `src/memory/precharged` al iniciar, calcula SHA-256 por
 archivo TypeScript e indexa en la tabla `knowledge` de LanceDB los archivos
 nuevos o modificados. Los vectores usan `qwen3-embedding-8b` de OpenCode, 4096

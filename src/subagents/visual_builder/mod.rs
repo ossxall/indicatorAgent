@@ -1,4 +1,6 @@
-use crate::{llm::LlmClient, session::SessionLogger, subagents::spec_indicator::IndicatorSpec};
+use crate::{
+    connectors::AiClient, session::SessionLogger, subagents::spec_indicator::IndicatorSpec,
+};
 use serde::Deserialize;
 use std::time::Instant;
 
@@ -68,7 +70,7 @@ fn fallback_style() -> VisualStyle {
 /// validated scalar indicator. The page imports compiled JavaScript modules
 /// so static servers do not need to understand TypeScript MIME types.
 pub(crate) async fn build_index_html(
-    llm: &LlmClient,
+    llm: &AiClient,
     spec: &IndicatorSpec,
     session: &SessionLogger,
 ) -> String {
