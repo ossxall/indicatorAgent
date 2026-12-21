@@ -9,43 +9,59 @@ use std::{
     },
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
+use tokio::sync::broadcast;
 
 static NEXT_SESSION: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Clone)]
 pub(crate) struct SessionLogger {
     inner: Arc<Mutex<SessionDocument>>,
+    updates: broadcast::Sender<SessionUpdate>,
 }
 
-#[derive(Serialize)]
-struct SessionDocument {
-    session_id: String,
-    started_at_unix_ms: u128,
-    finished_at_unix_ms: Option<u128>,
-    status: Option<String>,
-    events: Vec<SessionEvent>,
+#[derive(Clone, Serialize)]
+pub(crate) struct SessionDocument {
+    pub(crate) session_id: String,
+    pub(crate) started_at_unix_ms: u128,
+    pub(crate) finished_at_unix_ms: Option<u128>,
+    pub(crate) status: Option<String>,
+    pub(crate) events: Vec<SessionEvent>,
+    #[serde(skip)]
+    next_event_sequence: u64,
 }
 
-#[derive(Serialize)]
-struct SessionEvent {
-    timestamp_unix_ms: u128,
-    stage: String,
-    event: String,
+#[derive(Clone, Serialize)]
+pub(crate) struct SessionEvent {
+    pub(crate) sequence: u64,
+    pub(crate) timestamp_unix_ms: u128,
+    pub(crate) stage: String,
+    pub(crate) event: String,
     #[serde(skip_serializing_if = "Option::is_none")]
-    attempt: Option<usize>,
+    pub(crate) attempt: Option<usize>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    elapsed_ms: Option<u128>,
+    pub(crate) elapsed_ms: Option<u128>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    details: Option<String>,
+    pub(crate) details: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    output: Option<String>,
+    pub(crate) output: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    error: Option<String>,
+    pub(crate) error: Option<String>,
+}
+
+#[derive(Clone, Serialize)]
+#[serde(tag = "type", content = "data", rename_all = "snake_case")]
+pub(crate) enum SessionUpdate {
+    Event(SessionEvent),
+    Finished {
+        finished_at_unix_ms: u128,
+        status: String,
+    },
 }
 
 impl SessionLogger {
     pub(crate) fn new() -> Self {
         let started_at_unix_ms = now_unix_ms();
+        let (updates, _) = broadcast::channel(512);
         let sequence = NEXT_SESSION.fetch_add(1, Ordering::Relaxed);
         let session_id = format!(
             "{}-{}-{sequence:04x}",
@@ -59,7 +75,9 @@ impl SessionLogger {
                 finished_at_unix_ms: None,
                 status: None,
                 events: Vec::new(),
+                next_event_sequence: 0,
             })),
+            updates,
         }
     }
 
@@ -79,22 +97,46 @@ impl SessionLogger {
         output: Option<String>,
         error: Option<String>,
     ) {
-        self.lock().events.push(SessionEvent {
-            timestamp_unix_ms: now_unix_ms(),
-            stage: stage.into(),
-            event: event.into(),
-            attempt,
-            elapsed_ms: elapsed.map(|duration| duration.as_millis()),
-            details,
-            output,
-            error,
-        });
+        let event = {
+            let mut document = self.lock();
+            let event = SessionEvent {
+                sequence: document.next_event_sequence,
+                timestamp_unix_ms: now_unix_ms(),
+                stage: stage.into(),
+                event: event.into(),
+                attempt,
+                elapsed_ms: elapsed.map(|duration| duration.as_millis()),
+                details,
+                output,
+                error,
+            };
+            document.next_event_sequence += 1;
+            document.events.push(event.clone());
+            event
+        };
+        let _ = self.updates.send(SessionUpdate::Event(event));
     }
 
     pub(crate) fn finish(&self, status: &str) {
-        let mut document = self.lock();
-        document.finished_at_unix_ms = Some(now_unix_ms());
-        document.status = Some(status.to_owned());
+        let finished_at_unix_ms = now_unix_ms();
+        let status = status.to_owned();
+        {
+            let mut document = self.lock();
+            document.finished_at_unix_ms = Some(finished_at_unix_ms);
+            document.status = Some(status.clone());
+        }
+        let _ = self.updates.send(SessionUpdate::Finished {
+            finished_at_unix_ms,
+            status,
+        });
+    }
+
+    pub(crate) fn snapshot(&self) -> SessionDocument {
+        self.lock().clone()
+    }
+
+    pub(crate) fn subscribe(&self) -> broadcast::Receiver<SessionUpdate> {
+        self.updates.subscribe()
     }
 
     pub(crate) fn persist(&self) -> std::io::Result<PathBuf> {
@@ -189,5 +231,27 @@ mod tests {
     #[test]
     fn each_session_gets_a_distinct_id() {
         assert_ne!(SessionLogger::new().id(), SessionLogger::new().id());
+    }
+
+    #[test]
+    fn publishes_events_and_finishes_to_live_subscribers() {
+        let session = SessionLogger::new();
+        let mut updates = session.subscribe();
+
+        session.record("master", "started", None, None, None, None, None);
+        session.finish("succeeded");
+
+        match updates.try_recv().unwrap() {
+            SessionUpdate::Event(event) => {
+                assert_eq!(event.sequence, 0);
+                assert_eq!(event.stage, "master");
+            }
+            SessionUpdate::Finished { .. } => panic!("expected the recorded event first"),
+        }
+        assert!(matches!(
+            updates.try_recv().unwrap(),
+            SessionUpdate::Finished { status, .. } if status == "succeeded"
+        ));
+        assert_eq!(session.snapshot().events.len(), 1);
     }
 }

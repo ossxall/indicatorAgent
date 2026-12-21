@@ -1,0 +1,377 @@
+<!doctype html>
+<html lang="es">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="color-scheme" content="dark" />
+    <title>Indicator Agent · Timeline</title>
+    <style>
+      :root {
+        color-scheme: dark;
+        font-family: Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+        background: #0c0e12;
+        color: #e8ebf1;
+        font-synthesis: none;
+        --panel: #12151b;
+        --border: #262b34;
+        --muted: #858d9b;
+        --green: #4bd6a0;
+        --blue: #70a7ff;
+        --amber: #f0b65b;
+        --red: #ff6d79;
+      }
+
+      * { box-sizing: border-box; }
+      body { margin: 0; min-width: 720px; background: #0c0e12; }
+      button { font: inherit; }
+      .shell { max-width: 1680px; margin: auto; padding: 28px 32px 48px; }
+      .topbar { display: flex; justify-content: space-between; align-items: flex-start; gap: 24px; }
+      .eyebrow { color: #93a0b3; font: 600 11px/1.4 ui-monospace, SFMono-Regular, Menlo, monospace; letter-spacing: .14em; text-transform: uppercase; }
+      h1 { margin: 8px 0 7px; font-size: clamp(24px, 3vw, 34px); font-weight: 620; letter-spacing: -.04em; }
+      .session-id { color: var(--muted); font: 12px ui-monospace, SFMono-Regular, Menlo, monospace; }
+      .connection { display: inline-flex; align-items: center; gap: 9px; border: 1px solid var(--border); border-radius: 999px; padding: 8px 12px; color: #aab2c0; font-size: 12px; }
+      .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--amber); box-shadow: 0 0 12px currentColor; }
+      .connection.online .dot { background: var(--green); color: var(--green); }
+      .connection.offline .dot { background: var(--red); color: var(--red); }
+      .summary { display: grid; grid-template-columns: repeat(4, minmax(120px, 1fr)); gap: 1px; margin: 26px 0 22px; background: var(--border); border: 1px solid var(--border); border-radius: 12px; overflow: hidden; }
+      .metric { padding: 15px 18px; background: var(--panel); min-height: 76px; }
+      .metric-label { color: var(--muted); font-size: 11px; text-transform: uppercase; letter-spacing: .09em; }
+      .metric-value { margin-top: 8px; font-size: 17px; font-weight: 570; font-variant-numeric: tabular-nums; }
+      .toolbar { display: flex; align-items: center; justify-content: space-between; margin: 0 0 10px; }
+      .section-title { font-size: 13px; font-weight: 600; }
+      .toolbar-right { display: flex; align-items: center; gap: 12px; color: var(--muted); font-size: 12px; }
+      .fit-button { border: 1px solid var(--border); color: #c6ccd6; background: var(--panel); border-radius: 7px; padding: 6px 10px; cursor: pointer; }
+      .fit-button:hover { border-color: #485261; background: #1a1e26; }
+      .workspace { display: grid; grid-template-columns: minmax(0, 1fr) 310px; gap: 14px; align-items: start; }
+      .timeline-card, .detail-card { border: 1px solid var(--border); border-radius: 11px; background: var(--panel); overflow: hidden; }
+      .timeline-scroll { overflow: auto; max-height: min(68vh, 760px); scrollbar-color: #424a57 #15181e; }
+      .timeline-inner { min-width: 100%; width: max-content; }
+      .axis-row, .lane-row { display: grid; grid-template-columns: 196px var(--plot-width); }
+      .axis-row { position: sticky; top: 0; z-index: 4; height: 42px; background: #15181e; border-bottom: 1px solid var(--border); }
+      .axis-label { position: sticky; left: 0; z-index: 5; display: flex; align-items: center; padding-left: 15px; color: var(--muted); font: 10px ui-monospace, SFMono-Regular, Menlo, monospace; background: #15181e; border-right: 1px solid var(--border); }
+      .axis-plot { position: relative; height: 100%; }
+      .tick { position: absolute; top: 0; height: 100%; border-left: 1px solid #252a33; color: #7f8794; font: 10px ui-monospace, SFMono-Regular, Menlo, monospace; padding: 7px 0 0 6px; }
+      .group-title { padding: 11px 15px 7px; color: #929baa; font: 600 10px ui-monospace, SFMono-Regular, Menlo, monospace; letter-spacing: .12em; text-transform: uppercase; border-top: 1px solid #20242c; }
+      .group-title:first-child { border-top: 0; }
+      .lane-row { min-height: 47px; border-top: 1px solid #1e2229; }
+      .lane-label { position: sticky; left: 0; z-index: 2; display: flex; align-items: center; gap: 8px; padding: 0 12px 0 18px; color: #c0c6d0; background: #12151b; border-right: 1px solid var(--border); font: 11px ui-monospace, SFMono-Regular, Menlo, monospace; white-space: nowrap; }
+      .lane-label::before { content: ""; width: 5px; height: 5px; flex: 0 0 5px; border-radius: 2px; background: #687486; }
+      .lane-plot { position: relative; min-height: 46px; background-image: linear-gradient(to right, #20242c 1px, transparent 1px); background-size: var(--tick-width) 100%; }
+      .bar { position: absolute; height: 13px; min-width: 4px; padding: 0 6px; overflow: hidden; border: 1px solid transparent; border-radius: 4px; color: #07120f; font: 600 9px/11px ui-monospace, SFMono-Regular, Menlo, monospace; white-space: nowrap; cursor: pointer; transition: filter .12s, transform .12s; }
+      .bar:hover { filter: brightness(1.2); transform: scaleY(1.15); z-index: 3; }
+      .bar.success { background: var(--green); }
+      .bar.running { background: var(--blue); color: #07101f; }
+      .bar.warning { background: var(--amber); color: #171005; }
+      .bar.failure { background: var(--red); color: #1c080b; }
+      .bar.neutral { background: #788599; color: #0d1118; }
+      .bar.marker { width: 9px !important; height: 9px; min-width: 9px; padding: 0; border-radius: 2px; transform: translateX(-4px) rotate(45deg); }
+      .bar.marker:hover { transform: translateX(-4px) rotate(45deg) scale(1.2); }
+      .empty { padding: 48px 24px; text-align: center; color: var(--muted); font-size: 13px; }
+      .detail-card { position: sticky; top: 14px; min-height: 240px; }
+      .detail-head { padding: 15px 16px; border-bottom: 1px solid var(--border); font-size: 12px; font-weight: 600; }
+      .detail-body { padding: 15px 16px; color: #b7bfcc; font-size: 12px; line-height: 1.55; }
+      .detail-placeholder { color: #727b8a; }
+      .detail-item { margin-bottom: 14px; }
+      .detail-key { display: block; margin-bottom: 4px; color: #7e8897; font: 10px ui-monospace, SFMono-Regular, Menlo, monospace; text-transform: uppercase; letter-spacing: .08em; }
+      .detail-value { overflow-wrap: anywhere; white-space: pre-wrap; }
+      pre.detail-value { max-height: 260px; overflow: auto; padding: 9px; margin: 5px 0 0; background: #0d1015; border: 1px solid var(--border); border-radius: 6px; font: 10px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace; }
+      .footer { margin-top: 14px; color: #68717f; font-size: 10px; }
+      @media (max-width: 1050px) {
+        .workspace { grid-template-columns: 1fr; }
+        .detail-card { position: static; }
+        .summary { grid-template-columns: repeat(2, 1fr); }
+      }
+      @media (max-width: 760px) {
+        body { min-width: 360px; }
+        .shell { padding: 20px 14px 32px; }
+        .topbar { align-items: flex-start; }
+        .connection { padding: 7px 9px; }
+        .summary { gap: 1px; }
+        .metric { padding: 12px; }
+        .axis-row, .lane-row { grid-template-columns: 150px var(--plot-width); }
+        .lane-label { padding-left: 10px; font-size: 10px; }
+      }
+    </style>
+  </head>
+  <body>
+    <main class="shell">
+      <header class="topbar">
+        <div>
+          <div class="eyebrow">Indicator Agent / Observability</div>
+          <h1>Live execution timeline</h1>
+          <div class="session-id" id="session-id">Conectando a la sesión…</div>
+        </div>
+        <div class="connection" id="connection"><span class="dot"></span><span id="connection-label">Conectando</span></div>
+      </header>
+
+      <section class="summary" aria-label="Resumen de la sesión">
+        <div class="metric"><div class="metric-label">Estado</div><div class="metric-value" id="status">Conectando</div></div>
+        <div class="metric"><div class="metric-label">Tiempo transcurrido</div><div class="metric-value" id="elapsed">—</div></div>
+        <div class="metric"><div class="metric-label">Eventos</div><div class="metric-value" id="event-count">0</div></div>
+        <div class="metric"><div class="metric-label">Etapas activas</div><div class="metric-value" id="stage-count">0</div></div>
+      </section>
+
+      <div class="toolbar">
+        <div class="section-title">Ejecución de extremo a extremo</div>
+        <div class="toolbar-right"><span id="axis-duration">Escala relativa</span><button class="fit-button" id="fit-button" type="button">Ajustar</button></div>
+      </div>
+
+      <section class="workspace">
+        <div class="timeline-card">
+          <div class="timeline-scroll" id="timeline-scroll">
+            <div class="timeline-inner" id="timeline">
+              <div class="empty">Esperando los primeros eventos de la sesión…</div>
+            </div>
+          </div>
+        </div>
+        <aside class="detail-card">
+          <div class="detail-head">Detalle del evento</div>
+          <div class="detail-body" id="details"><div class="detail-placeholder">Selecciona un tramo o marcador para inspeccionar sus datos.</div></div>
+        </aside>
+      </section>
+      <div class="footer">Los datos se transmiten desde el proceso local del agente. El timeline se cierra al finalizar la sesión.</div>
+    </main>
+
+    <script>
+      (() => {
+        const timelineScroll = document.getElementById("timeline-scroll");
+        const details = document.getElementById("details");
+        const connection = document.getElementById("connection");
+        const connectionLabel = document.getElementById("connection-label");
+        const starts = new Set(["started", "attempt_started", "command_started"]);
+        const terminals = new Set(["completed", "failed", "rejected", "accepted", "attempt_failed", "attempt_passed", "miss"]);
+        const state = { session: null, events: [], finishedAt: null, status: null, selected: null };
+        const html = (tag, className, text) => {
+          const element = document.createElement(tag);
+          if (className) element.className = className;
+          if (text !== undefined) element.textContent = text;
+          return element;
+        };
+
+        function category(stage) {
+          if (stage.startsWith("llm/")) return "LLM";
+          if (stage.startsWith("memory_admin")) return "Memoria";
+          if (stage.includes("validation")) return "Validación";
+          if (["Interpreter", "specIndicator", "specBuilder", "visualBuilder", "master"].includes(stage)) return "Agentes";
+          if (["request", "input", "configuration"].includes(stage)) return "Ejecución";
+          return "Otros";
+        }
+
+        function outcome(event) {
+          if (["failed", "rejected", "attempt_failed"].includes(event)) return "failure";
+          if (["attempt_passed", "accepted", "completed", "indexed", "unchanged"].includes(event)) return "success";
+          if (["miss"].includes(event)) return "warning";
+          if (starts.has(event)) return "running";
+          return "neutral";
+        }
+
+        function makeSpans() {
+          const events = [...state.events].sort((a, b) => a.sequence - b.sequence);
+          const open = new Map();
+          const spans = [];
+          const now = state.finishedAt ?? Date.now();
+          for (const event of events) {
+            const key = `${event.stage}\u0000${event.attempt ?? ""}`;
+            if (starts.has(event.event)) {
+              const queue = open.get(key) ?? [];
+              queue.push(event);
+              open.set(key, queue);
+              continue;
+            }
+            if (terminals.has(event.event)) {
+              const queue = open.get(key);
+              const start = queue?.shift();
+              const endMs = Number(event.timestamp_unix_ms);
+              const startMs = start ? Number(start.timestamp_unix_ms) :
+                event.elapsed_ms != null ? endMs - Number(event.elapsed_ms) : endMs;
+              spans.push({ stage: event.stage, startMs: Math.min(startMs, endMs), endMs: Math.max(startMs, endMs), event, marker: false });
+              continue;
+            }
+            if (event.elapsed_ms != null && Number(event.elapsed_ms) > 0) {
+              const endMs = Number(event.timestamp_unix_ms);
+              spans.push({ stage: event.stage, startMs: endMs - Number(event.elapsed_ms), endMs, event, marker: false });
+            } else {
+              const at = Number(event.timestamp_unix_ms);
+              spans.push({ stage: event.stage, startMs: at, endMs: at, event, marker: true });
+            }
+          }
+          for (const queue of open.values()) {
+            for (const event of queue) {
+              spans.push({
+                stage: event.stage,
+                startMs: Number(event.timestamp_unix_ms),
+                endMs: Math.max(now, Number(event.timestamp_unix_ms) + 1),
+                event,
+                marker: false
+              });
+            }
+          }
+          return spans;
+        }
+
+        function showDetails(span) {
+          state.selected = span;
+          details.replaceChildren();
+          const values = [
+            ["Etapa", span.stage],
+            ["Evento", span.event.event],
+            ["Estado", span.marker ? "Puntual" : outcome(span.event.event)],
+            ["Tiempo", span.marker ? "—" : formatDuration(Math.max(0, span.endMs - span.startMs))],
+            ["Intento", span.event.attempt],
+            ["Detalles", span.event.details],
+            ["Error", span.event.error],
+            ["Output", span.event.output]
+          ];
+          for (const [label, value] of values) {
+            if (value == null || value === "") continue;
+            const item = html("div", "detail-item");
+            item.append(html("span", "detail-key", label));
+            const content = html(value.length > 420 ? "pre" : "div", "detail-value", String(value));
+            item.append(content);
+            details.append(item);
+          }
+        }
+
+        function formatDuration(ms) {
+          if (ms < 1000) return `${Math.round(ms)} ms`;
+          const seconds = ms / 1000;
+          if (seconds < 60) return `${seconds.toFixed(1)} s`;
+          const minutes = Math.floor(seconds / 60);
+          return `${minutes} min ${(seconds % 60).toFixed(0)} s`;
+        }
+
+        function render() {
+          if (!state.session) return;
+          const session = state.session;
+          const startMs = Number(session.started_at_unix_ms);
+          const endMs = Number(state.finishedAt ?? Date.now());
+          const elapsedMs = Math.max(0, endMs - startMs);
+          const elapsedSeconds = Math.max(1, elapsedMs / 1000);
+          const tickSeconds = elapsedSeconds < 45 ? 5 : elapsedSeconds < 150 ? 10 : 30;
+          const totalTicks = Math.ceil(elapsedSeconds / tickSeconds);
+          const chartDurationMs = totalTicks * tickSeconds * 1000;
+          const plotWidth = Math.max(960, totalTicks * 92 + 110);
+          const tickWidth = plotWidth / totalTicks;
+
+          document.documentElement.style.setProperty("--plot-width", `${plotWidth}px`);
+          document.documentElement.style.setProperty("--tick-width", `${tickWidth}px`);
+          document.getElementById("session-id").textContent = `session ${session.session_id}`;
+          document.getElementById("status").textContent = state.status ?? "En curso";
+          document.getElementById("elapsed").textContent = formatDuration(elapsedMs);
+          document.getElementById("event-count").textContent = String(state.events.length);
+          document.getElementById("axis-duration").textContent = `${formatDuration(elapsedMs)} total`;
+
+          const spans = makeSpans();
+          document.getElementById("stage-count").textContent = String(new Set(spans.map(span => span.stage)).size);
+          if (!spans.length) {
+            document.getElementById("timeline").replaceChildren(html("div", "empty", "Esperando los primeros eventos de la sesión…"));
+            return;
+          }
+
+          const lanes = new Map();
+          for (const span of spans) {
+            if (!lanes.has(span.stage)) lanes.set(span.stage, []);
+            lanes.get(span.stage).push(span);
+          }
+          const grouped = new Map();
+          for (const [stage, laneSpans] of lanes) {
+            const group = category(stage);
+            if (!grouped.has(group)) grouped.set(group, []);
+            grouped.get(group).push([stage, laneSpans]);
+          }
+
+          const root = document.createElement("div");
+          root.className = "timeline-inner";
+          const axis = html("div", "axis-row");
+          axis.append(html("div", "axis-label", "ETAPA"));
+          const axisPlot = html("div", "axis-plot");
+          for (let i = 0; i <= totalTicks; i++) {
+            const tick = html("div", "tick", `${i * tickSeconds}s`);
+            tick.style.left = `${(i / totalTicks) * 100}%`;
+            axisPlot.append(tick);
+          }
+          axis.append(axisPlot);
+          root.append(axis);
+
+          for (const [group, groupLanes] of grouped) {
+            root.append(html("div", "group-title", group));
+            for (const [stage, laneSpans] of groupLanes) {
+              const row = html("div", "lane-row");
+              row.append(html("div", "lane-label", stage));
+              const plot = html("div", "lane-plot");
+              const sorted = laneSpans.sort((a, b) => a.startMs - b.startMs || a.endMs - b.endMs);
+              const trackEnds = [];
+              for (const span of sorted) {
+                const leftMs = Math.max(0, span.startMs - startMs);
+                const widthMs = Math.max(span.marker ? 0 : 1, span.endMs - span.startMs);
+                const left = Math.min(99.5, (leftMs / chartDurationMs) * 100);
+                const width = span.marker ? 0 : Math.max(0.35, (widthMs / chartDurationMs) * 100);
+                let track = trackEnds.findIndex(end => end <= span.startMs);
+                if (track < 0) track = trackEnds.length;
+                trackEnds[track] = span.endMs;
+                const bar = html("button", `bar ${span.marker ? "marker" : ""} ${outcome(span.event.event)}`, span.marker ? "" : span.event.event.replaceAll("_", " "));
+                bar.type = "button";
+                bar.title = `${span.stage} · ${span.event.event}${span.event.attempt ? ` · intento ${span.event.attempt}` : ""}`;
+                bar.style.left = `${left}%`;
+                bar.style.width = span.marker ? "9px" : `${Math.min(width, 100 - left)}%`;
+                bar.style.top = `${7 + Math.min(track, 2) * 15}px`;
+                bar.addEventListener("click", () => showDetails(span));
+                plot.append(bar);
+              }
+              row.append(plot);
+              root.append(row);
+            }
+          }
+          document.getElementById("timeline").replaceWith(root);
+          root.id = "timeline";
+          if (state.selected) {
+            const selectedSequence = state.selected.event.sequence;
+            state.selected = spans.find(span => span.event.sequence === selectedSequence) ?? null;
+          }
+        }
+
+        document.getElementById("fit-button").addEventListener("click", () => {
+          timelineScroll.scrollTo({ left: 0, behavior: "smooth" });
+        });
+
+        const events = new EventSource("/api/events");
+        events.addEventListener("open", () => {
+          connection.className = "connection online";
+          connectionLabel.textContent = "Conectado";
+        });
+        events.addEventListener("error", () => {
+          connection.className = "connection offline";
+          connectionLabel.textContent = "Reconectando";
+        });
+        events.addEventListener("snapshot", message => {
+          state.session = JSON.parse(message.data);
+          state.events = state.session.events ?? [];
+          state.finishedAt = state.session.finished_at_unix_ms;
+          state.status = state.session.status;
+          render();
+          if (state.status) {
+            connectionLabel.textContent = "Sesión finalizada";
+            events.close();
+          }
+        });
+        events.addEventListener("update", message => {
+          const update = JSON.parse(message.data);
+          if (update.type === "event") {
+            const incoming = update.data;
+            if (!state.events.some(event => event.sequence === incoming.sequence)) state.events.push(incoming);
+          } else if (update.type === "finished") {
+            state.finishedAt = update.data.finished_at_unix_ms;
+            state.status = update.data.status;
+          }
+          render();
+          if (state.status) {
+            connection.className = "connection online";
+            connectionLabel.textContent = "Sesión finalizada";
+            events.close();
+          }
+        });
+        window.setInterval(() => { if (state.session && !state.status) render(); }, 1000);
+      })();
+    </script>
+  </body>
+</html>

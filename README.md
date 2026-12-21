@@ -113,6 +113,11 @@ ni los vectores en esos eventos. El directorio y el archivo se crean con permiso
 privados en sistemas Unix, y `sessions/` está excluido de Git. Los eventos se
 mantienen en memoria y se persisten al final del flujo.
 
+Durante la ejecución, el agente inicia una interfaz web local para observar la
+sesión en tiempo real. Abre `http://127.0.0.1:4173/`; se puede cambiar el puerto
+con `INDICATOR_AGENT_WEB_PORT`. El servidor solo escucha en loopback y se cierra
+al finalizar la sesión.
+
 ## Uso
 
 ```sh
