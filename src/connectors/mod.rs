@@ -3,7 +3,7 @@ mod openrouter;
 
 pub(crate) use opencode::EmbeddingClient;
 
-use crate::session::SessionLogger;
+use crate::{config::ChatConfig, session::SessionLogger};
 use anyhow::{Context, Result, bail};
 use reqwest::RequestBuilder;
 use serde::Serialize;
@@ -92,8 +92,8 @@ pub(crate) struct ChatMessage<'a> {
     pub(crate) content: &'a str,
 }
 
-pub(crate) fn chat_configuration_summary() -> String {
-    match configured_chat_provider_and_model() {
+pub(crate) fn chat_configuration_summary(config: &ChatConfig) -> String {
+    match configured_chat_provider_and_model(config) {
         Ok((provider, model)) => {
             format!("  - chat_provider: {provider}\n  - chat_model: {model}")
         }
@@ -103,29 +103,33 @@ pub(crate) fn chat_configuration_summary() -> String {
     }
 }
 
-fn configured_chat_provider_and_model() -> Result<(&'static str, String)> {
-    let provider_name = env_string("INDICATOR_AGENT_PROVIDER", "opencode")?;
+fn configured_chat_provider_and_model(config: &ChatConfig) -> Result<(&'static str, String)> {
+    let provider_name = optional_env("INDICATOR_AGENT_PROVIDER")?
+        .or_else(|| config.provider.clone())
+        .unwrap_or_else(|| "opencode".to_owned());
+    if provider_name.trim().is_empty() {
+        bail!("chat.provider must not be empty");
+    }
+
     let generic_model = optional_env("INDICATOR_AGENT_MODEL")?;
     match provider_name.trim().to_ascii_lowercase().as_str() {
         "opencode" => Ok((
             "OpenCode",
-            match generic_model {
-                Some(model) => model,
-                None => env_string(
-                    "INDICATOR_AGENT_OPENCODE_MODEL",
-                    opencode::DEFAULT_CHAT_MODEL,
-                )?,
-            },
+            configured_model(
+                generic_model,
+                "INDICATOR_AGENT_OPENCODE_MODEL",
+                config.model.as_deref(),
+                opencode::DEFAULT_CHAT_MODEL,
+            )?,
         )),
         "openrouter" => Ok((
             "OpenRouter",
-            match generic_model {
-                Some(model) => model,
-                None => env_string(
-                    "INDICATOR_AGENT_OPENROUTER_MODEL",
-                    openrouter::DEFAULT_CHAT_MODEL,
-                )?,
-            },
+            configured_model(
+                generic_model,
+                "INDICATOR_AGENT_OPENROUTER_MODEL",
+                config.model.as_deref(),
+                openrouter::DEFAULT_CHAT_MODEL,
+            )?,
         )),
         _ => bail!(
             "INDICATOR_AGENT_PROVIDER must be opencode or openrouter (received: {provider_name})"
@@ -133,9 +137,28 @@ fn configured_chat_provider_and_model() -> Result<(&'static str, String)> {
     }
 }
 
+fn configured_model(
+    generic_model: Option<String>,
+    provider_model_env: &str,
+    config_model: Option<&str>,
+    default_model: &str,
+) -> Result<String> {
+    let model = match generic_model {
+        Some(model) => model,
+        None => match optional_env(provider_model_env)? {
+            Some(model) => model,
+            None => config_model.unwrap_or(default_model).to_owned(),
+        },
+    };
+    if model.trim().is_empty() {
+        bail!("chat.model must not be empty");
+    }
+    Ok(model)
+}
+
 impl AiClient {
-    pub(crate) fn from_env() -> Result<Self> {
-        let (provider_name, model) = configured_chat_provider_and_model()?;
+    pub(crate) fn from_env(config: &ChatConfig) -> Result<Self> {
+        let (provider_name, model) = configured_chat_provider_and_model(config)?;
         let endpoint = optional_env("INDICATOR_AGENT_ENDPOINT")?;
         let provider = match provider_name {
             "OpenCode" => ChatProvider::OpenCode(opencode::Connector::from_env(

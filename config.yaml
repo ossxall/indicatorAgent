@@ -1,2 +1,6 @@
+chat:
+  provider: opencode
+  model: deepseek-v4.1-flash
+
 implementation_memory:
   enabled: false

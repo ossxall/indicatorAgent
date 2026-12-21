@@ -16,8 +16,13 @@ indicator, validates its inputs and parameters with Zod, checks it with
 
 ```sh
 export OPENCODE_API_KEY="..."
-export INDICATOR_AGENT_PROVIDER="opencode" # opencode or openrouter
-export INDICATOR_AGENT_MODEL="deepseek-v4.1-flash"
+# Chat provider and model can be set in config.yaml:
+# chat:
+#   provider: opencode # opencode or openrouter
+#   model: deepseek-v4.1-flash
+# Environment variables override config.yaml:
+# export INDICATOR_AGENT_PROVIDER="opencode"
+# export INDICATOR_AGENT_MODEL="deepseek-v4.1-flash"
 # Optional: generic or provider-specific endpoints:
 # export INDICATOR_AGENT_ENDPOINT="https://opencode.ai/inference/openai/v1/chat/completions"
 # export INDICATOR_AGENT_OPENROUTER_ENDPOINT="https://openrouter.ai/api/v1/chat/completions"
@@ -38,21 +43,28 @@ export INDICATOR_AGENT_IMPLEMENTATION_MEMORY_DB="data/implementation_memory.lanc
 export INDICATOR_AGENT_DEBUG_SAVE_SPEC=false
 ```
 
-The root `config.yaml` controls successful implementation reuse and storage:
+The root `config.yaml` controls chat model selection and successful
+implementation reuse and storage:
 
 ```yaml
+chat:
+  provider: opencode # opencode or openrouter
+  model: deepseek-v4.1-flash
+
 implementation_memory:
   enabled: true
 ```
 
 Set `enabled` to `false` to disable both retrieval and storage of
 `implementation_memory`. The optional `INDICATOR_AGENT_IMPLEMENTATION_MEMORY_ENABLED`
-environment variable overrides the YAML value.
+environment variable overrides the YAML value. `INDICATOR_AGENT_PROVIDER` and
+`INDICATOR_AGENT_MODEL` override the `chat` values; the provider-specific model
+variables also override `chat.model`.
 
 `src/connectors/` provides the normalized internal chat and embeddings API.
-By default, the agent selects OpenCode (DeepSeek V4.1 Flash), or it can use
-OpenRouter through `INDICATOR_AGENT_PROVIDER`. Set `INDICATOR_AGENT_MODEL` to
-choose a model (for example, `deepseek-v4.1-flash` or `gpt-6-luna` on OpenCode).
+The default chat provider is OpenCode and the default model is DeepSeek V4.1
+Flash; select the provider and model in `config.yaml` or through the environment.
+For example, OpenCode supports `deepseek-v4.1-flash` and `gpt-6-luna`.
 OpenRouter defaults to `deepseek/deepseek-v4.1-flash-1214`, as in `/example/`.
 `INDICATOR_AGENT_ENDPOINT` overrides the active provider's endpoint;
 `INDICATOR_AGENT_OPENCODE_ENDPOINT` and

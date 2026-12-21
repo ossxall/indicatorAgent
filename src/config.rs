@@ -13,7 +13,15 @@ const DEFAULT_EMBEDDING_DIMENSIONS: usize = 4096;
 pub(crate) struct Config {
     pub(crate) output_dir: PathBuf,
     pub(crate) debug_save_spec: bool,
+    pub(crate) chat: ChatConfig,
     pub(crate) memory: MemoryConfig,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(default)]
+pub(crate) struct ChatConfig {
+    pub(crate) provider: Option<String>,
+    pub(crate) model: Option<String>,
 }
 
 #[derive(Clone)]
@@ -31,6 +39,7 @@ pub(crate) struct MemoryConfig {
 #[derive(Debug, Default, Deserialize)]
 #[serde(default)]
 struct FileConfig {
+    chat: ChatConfig,
     implementation_memory: ImplementationMemoryConfig,
 }
 
@@ -48,7 +57,9 @@ impl Default for ImplementationMemoryConfig {
 
 impl Config {
     pub(crate) fn from_env() -> Result<Self> {
-        let implementation_memory_enabled = implementation_memory_enabled_from_config()?;
+        let file_config = read_file_config()?;
+        let implementation_memory_enabled =
+            implementation_memory_enabled_from_config(file_config.implementation_memory.enabled)?;
         let output_dir = env::var_os("INDICATOR_AGENT_OUTPUT_DIR")
             .map(PathBuf::from)
             .unwrap_or_else(|| "sessions/indicator".into());
@@ -113,6 +124,7 @@ impl Config {
         Ok(Self {
             output_dir,
             debug_save_spec,
+            chat: file_config.chat,
             memory: MemoryConfig {
                 embedding_endpoint,
                 embedding_model_id,
@@ -142,7 +154,7 @@ impl Config {
     }
 }
 
-fn implementation_memory_enabled_from_config() -> Result<bool> {
+fn read_file_config() -> Result<FileConfig> {
     let config_path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("config.yaml");
     let file_config = match fs::read_to_string(&config_path) {
         Ok(contents) => serde_yaml_ng::from_str::<FileConfig>(&contents)
@@ -152,12 +164,15 @@ fn implementation_memory_enabled_from_config() -> Result<bool> {
             return Err(error).with_context(|| format!("could not read {}", config_path.display()));
         }
     };
+    Ok(file_config)
+}
 
+fn implementation_memory_enabled_from_config(configured_enabled: bool) -> Result<bool> {
     match env::var("INDICATOR_AGENT_IMPLEMENTATION_MEMORY_ENABLED") {
         Ok(value) => parse_bool(&value).with_context(
             || "INDICATOR_AGENT_IMPLEMENTATION_MEMORY_ENABLED must be true/false, yes/no, on/off, or 1/0",
         ),
-        Err(env::VarError::NotPresent) => Ok(file_config.implementation_memory.enabled),
+        Err(env::VarError::NotPresent) => Ok(configured_enabled),
         Err(error) => Err(error).context("could not read INDICATOR_AGENT_IMPLEMENTATION_MEMORY_ENABLED"),
     }
 }
@@ -245,6 +260,16 @@ mod tests {
 
         assert!(defaults.implementation_memory.enabled);
         assert!(!disabled.implementation_memory.enabled);
+    }
+
+    #[test]
+    fn parses_chat_provider_and_model_from_yaml() {
+        let config: FileConfig =
+            serde_yaml_ng::from_str("chat:\n  provider: openrouter\n  model: openai/gpt-4.1\n")
+                .unwrap();
+
+        assert_eq!(config.chat.provider.as_deref(), Some("openrouter"));
+        assert_eq!(config.chat.model.as_deref(), Some("openai/gpt-4.1"));
     }
 
     #[test]

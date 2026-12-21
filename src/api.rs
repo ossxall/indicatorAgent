@@ -77,7 +77,7 @@ pub(crate) async fn serve() -> Result<()> {
     let summary = format!(
         "{}\n{}",
         config.summary(),
-        crate::connectors::chat_configuration_summary()
+        crate::connectors::chat_configuration_summary(&config.chat)
     );
     eprintln!(
         "[indicator-agent] current agent configuration:\n{}",

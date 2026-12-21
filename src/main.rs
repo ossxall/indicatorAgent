@@ -116,7 +116,7 @@ async fn run(
             let summary = format!(
                 "{}\n{}",
                 config.summary(),
-                connectors::chat_configuration_summary()
+                connectors::chat_configuration_summary(&config.chat)
             );
             eprintln!("[indicator-agent] current agent configuration:\n{summary}");
             session.record(
@@ -189,7 +189,7 @@ async fn run(
         output_dir.display()
     );
     session.record("llm/configuration", "started", None, None, None, None, None);
-    let llm = match connectors::AiClient::from_env() {
+    let llm = match connectors::AiClient::from_env(&config.chat) {
         Ok(llm) => {
             session.record(
                 "llm/configuration",
