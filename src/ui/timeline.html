@@ -24,37 +24,37 @@
       * { box-sizing: border-box; }
       body { margin: 0; min-width: 720px; background: #0c0e12; }
       button { font: inherit; }
-      .shell { max-width: 1680px; margin: auto; padding: 28px 32px 48px; }
+      .shell {  margin: auto; padding: 1rem 1rem 1rem; }
       .topbar { display: flex; justify-content: space-between; align-items: flex-start; gap: 24px; }
       .eyebrow { color: #93a0b3; font: 600 11px/1.4 ui-monospace, SFMono-Regular, Menlo, monospace; letter-spacing: .14em; text-transform: uppercase; }
       h1 { margin: 8px 0 7px; font-size: clamp(24px, 3vw, 34px); font-weight: 620; letter-spacing: -.04em; }
       .session-id { color: var(--muted); font: 12px ui-monospace, SFMono-Regular, Menlo, monospace; }
       .connection { display: inline-flex; align-items: center; border: 1px solid var(--border); border-radius: 999px; padding: 8px 12px; color: #aab2c0; font-size: 12px; }
-      .summary { display: grid; grid-template-columns: repeat(4, minmax(120px, 1fr)); gap: 1px; margin: 26px 0 22px; background: var(--border); border: 1px solid var(--border); border-radius: 12px; overflow: hidden; }
-      .metric { padding: 15px 18px; background: var(--panel); min-height: 76px; }
+      .summary { display: grid; grid-template-columns: repeat(4, minmax(120px, 1fr)); gap: 1px; margin: 1.5rem 0; background: var(--border); border: 1px solid var(--border); border-radius: 12px; overflow: hidden; }
+      .metric { padding: 1rem; background: var(--panel); min-height: 5.5rem; }
       .metric-label { color: var(--muted); font-size: 11px; text-transform: uppercase; letter-spacing: .09em; }
       .metric-value { margin-top: 8px; font-size: 17px; font-weight: 570; font-variant-numeric: tabular-nums; }
-      .toolbar { display: flex; align-items: center; justify-content: space-between; margin: 0 0 10px; }
+      .toolbar { display: flex; align-items: center; justify-content: space-between; margin: 0 0 1rem; }
       .section-title { font-size: 13px; font-weight: 600; }
       .toolbar-right { display: flex; align-items: center; gap: 12px; color: var(--muted); font-size: 12px; }
-      .fit-button { border: 1px solid var(--border); color: #c6ccd6; background: var(--panel); border-radius: 7px; padding: 6px 10px; cursor: pointer; }
+      .fit-button { border: 1px solid var(--border); color: #c6ccd6; background: var(--panel); border-radius: 7px; padding: .65rem 1rem; cursor: pointer; }
       .fit-button:hover { border-color: #485261; background: #1a1e26; }
-      .workspace { display: grid; grid-template-columns: minmax(0, 1fr); gap: 14px; align-items: start; }
+      .workspace { display: grid; grid-template-columns: minmax(0, 1fr); gap: 1rem; align-items: start; }
       .timeline-card, .detail-card { border: 1px solid var(--border); border-radius: 11px; background: var(--panel); overflow: hidden; }
-      .timeline-scroll { overflow: auto; max-height: min(68vh, 760px); scrollbar-color: #424a57 #15181e; }
+      .timeline-scroll { overflow: auto; max-height: min(72vh, 820px); scrollbar-color: #424a57 #15181e; }
       .timeline-inner { min-width: 100%; width: max-content; }
-      .axis-row, .lane-row { display: grid; grid-template-columns: 196px var(--plot-width); }
-      .axis-row { position: sticky; top: 0; z-index: 4; height: 42px; background: #15181e; border-bottom: 1px solid var(--border); }
-      .axis-label { position: sticky; left: 0; z-index: 5; display: flex; align-items: center; padding-left: 15px; color: var(--muted); font: 10px ui-monospace, SFMono-Regular, Menlo, monospace; background: #15181e; border-right: 1px solid var(--border); }
+      .axis-row, .lane-row { display: grid; grid-template-columns: 220px var(--plot-width); }
+      .axis-row { position: sticky; top: 0; z-index: 4; height: 3.5rem; background: #15181e; border-bottom: 1px solid var(--border); }
+      .axis-label { position: sticky; left: 0; z-index: 5; display: flex; align-items: center; padding: 0 1rem; color: var(--muted); font: 10px ui-monospace, SFMono-Regular, Menlo, monospace; background: #15181e; border-right: 1px solid var(--border); }
       .axis-plot { position: relative; height: 100%; }
       .tick { position: absolute; top: 0; height: 100%; border-left: 1px solid #252a33; color: #7f8794; font: 10px ui-monospace, SFMono-Regular, Menlo, monospace; padding: 7px 0 0 6px; }
-      .group-title { padding: 11px 15px 7px; color: #929baa; font: 600 10px ui-monospace, SFMono-Regular, Menlo, monospace; letter-spacing: .12em; text-transform: uppercase; border-top: 1px solid #20242c; }
+      .group-title { padding: 1rem; color: #929baa; font: 600 10px ui-monospace, SFMono-Regular, Menlo, monospace; letter-spacing: .12em; text-transform: uppercase; border-top: 1px solid #20242c; }
       .group-title:first-child { border-top: 0; }
-      .lane-row { min-height: 47px; border-top: 1px solid #1e2229; }
-      .lane-label { position: sticky; left: 0; z-index: 2; display: flex; align-items: center; gap: 8px; padding: 0 12px 0 18px; color: #c0c6d0; background: #12151b; border-right: 1px solid var(--border); font: 11px ui-monospace, SFMono-Regular, Menlo, monospace; white-space: nowrap; }
+      .lane-row { min-height: 4rem; border-top: 1px solid #1e2229; }
+      .lane-label { position: sticky; left: 0; z-index: 2; display: flex; align-items: center; gap: .75rem; padding: 0 1rem; color: #c0c6d0; background: #12151b; border-right: 1px solid var(--border); font: 11px ui-monospace, SFMono-Regular, Menlo, monospace; white-space: nowrap; }
       .lane-label::before { content: ""; width: 5px; height: 5px; flex: 0 0 5px; border-radius: 2px; background: #687486; }
-      .lane-plot { position: relative; min-height: 46px; background-image: linear-gradient(to right, #20242c 1px, transparent 1px); background-size: var(--tick-width) 100%; }
-      .bar { position: absolute; height: 13px; min-width: 4px; padding: 0 6px; overflow: hidden; border: 1px solid transparent; border-radius: 4px; color: #07120f; font: 600 9px/11px ui-monospace, SFMono-Regular, Menlo, monospace; white-space: nowrap; cursor: pointer; transition: filter .12s, transform .12s; }
+      .lane-plot { position: relative; min-height: 4rem; background-image: linear-gradient(to right, #20242c 1px, transparent 1px); background-size: var(--tick-width) 100%; }
+      .bar { position: absolute; height: 1rem; min-width: 4px; padding: 0 .5rem; overflow: hidden; border: 1px solid transparent; border-radius: 4px; color: #07120f; font: 600 9px/14px ui-monospace, SFMono-Regular, Menlo, monospace; white-space: nowrap; cursor: pointer; transition: filter .12s, transform .12s; }
       .bar:hover { filter: brightness(1.2); transform: scaleY(1.15); z-index: 3; }
       .bar.success { background: var(--green); }
       .bar.running { background: var(--blue); color: #07101f; }
@@ -63,30 +63,34 @@
       .bar.neutral { background: #788599; color: #0d1118; }
       .bar.marker { width: 9px !important; height: 9px; min-width: 9px; padding: 0; border-radius: 2px; transform: translateX(-4px) rotate(45deg); }
       .bar.marker:hover { transform: translateX(-4px) rotate(45deg) scale(1.2); }
-      .empty { padding: 48px 24px; text-align: center; color: var(--muted); font-size: 13px; }
-      .detail-card { position: static; min-height: 240px; }
-      .detail-head { padding: 15px 16px; border-bottom: 1px solid var(--border); font-size: 12px; font-weight: 600; }
-      .detail-body { padding: 15px 16px; color: #b7bfcc; font-size: 12px; line-height: 1.55; }
+      .empty { padding: 3rem 1rem; text-align: center; color: var(--muted); font-size: 13px; }
+      .detail-card { position: fixed; z-index: 20; right: 1rem; bottom: 1rem; display: flex; flex-direction: column; width: min(440px, calc(100vw - 2rem)); max-height: min(76vh, 720px); box-shadow: 0 18px 56px #0009, 0 0 0 1px #ffffff08; }
+      .detail-card[hidden] { display: none; }
+      .detail-head { display: flex; align-items: center; justify-content: space-between; gap: 1rem; padding: 1rem; border-bottom: 1px solid var(--border); font-size: 13px; font-weight: 600; }
+      .detail-close { display: grid; place-items: center; width: 2rem; height: 2rem; padding: 0; border: 1px solid var(--border); border-radius: 6px; color: #aab2c0; background: #1a1e26; cursor: pointer; }
+      .detail-close:hover { color: #fff; border-color: #485261; }
+      .detail-body { overflow: auto; padding: 1rem; color: #b7bfcc; font-size: 13px; line-height: 1.6; }
       .detail-placeholder { color: #727b8a; }
-      .detail-item { margin-bottom: 14px; }
+      .detail-item { margin-bottom: 1rem; }
       .detail-key { display: block; margin-bottom: 4px; color: #7e8897; font: 10px ui-monospace, SFMono-Regular, Menlo, monospace; text-transform: uppercase; letter-spacing: .08em; }
       .detail-value { overflow-wrap: anywhere; white-space: pre-wrap; }
       pre.detail-value { max-height: 260px; overflow: auto; padding: 9px; margin: 5px 0 0; background: #0d1015; border: 1px solid var(--border); border-radius: 6px; font: 10px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace; }
-      .footer { margin-top: 14px; color: #68717f; font-size: 10px; }
+      .footer { margin-top: 1rem; color: #68717f; font-size: 10px; }
       @media (max-width: 1050px) {
         .workspace { grid-template-columns: 1fr; }
-        .detail-card { position: static; }
         .summary { grid-template-columns: repeat(2, 1fr); }
       }
       @media (max-width: 760px) {
         body { min-width: 360px; }
-        .shell { padding: 20px 14px 32px; }
+        .shell { padding: 1rem; }
         .topbar { align-items: flex-start; }
-        .connection { padding: 7px 9px; }
+        .connection { padding: .6rem .75rem; }
         .summary { gap: 1px; }
-        .metric { padding: 12px; }
-        .axis-row, .lane-row { grid-template-columns: 150px var(--plot-width); }
-        .lane-label { padding-left: 10px; font-size: 10px; }
+        .metric { padding: 1rem; }
+        .axis-row, .lane-row { grid-template-columns: 170px var(--plot-width); }
+        .lane-label { padding: 0 .75rem; font-size: 10px; }
+        .toolbar { align-items: flex-start; gap: 1rem; flex-direction: column; }
+        .toolbar-right { flex-wrap: wrap; }
       }
     </style>
   </head>
@@ -121,9 +125,12 @@
             </div>
           </div>
         </div>
-        <aside class="detail-card">
-          <div class="detail-head">Detalle del evento</div>
-          <div class="detail-body" id="details"><div class="detail-placeholder">Selecciona un tramo o marcador para inspeccionar sus datos.</div></div>
+        <aside class="detail-card" id="detail-card" aria-label="Detalle del evento" hidden>
+          <div class="detail-head">
+            <span>Detalle del evento</span>
+            <button class="detail-close" id="detail-close" type="button" aria-label="Cerrar detalle">×</button>
+          </div>
+          <div class="detail-body" id="details" aria-live="polite"><div class="detail-placeholder">Selecciona un tramo o marcador para inspeccionar sus datos.</div></div>
         </aside>
       </section>
       <div class="footer" id="footer">Este timeline muestra los datos guardados al finalizar la sesión.</div>
@@ -134,6 +141,7 @@
       (() => {
         const timelineScroll = document.getElementById("timeline-scroll");
         const details = document.getElementById("details");
+        const detailCard = document.getElementById("detail-card");
         const sessionFile = document.getElementById("session-file");
         const starts = new Set(["started", "attempt_started", "command_started"]);
         const terminals = new Set(["completed", "failed", "rejected", "accepted", "attempt_failed", "attempt_passed", "miss"]);
@@ -208,6 +216,7 @@
 
         function showDetails(span) {
           state.selected = span;
+          detailCard.hidden = false;
           details.replaceChildren();
           const values = [
             ["Etapa", span.stage],
@@ -346,6 +355,13 @@
 
         document.getElementById("fit-button").addEventListener("click", () => {
           timelineScroll.scrollTo({ left: 0, behavior: "smooth" });
+        });
+
+        document.getElementById("detail-close").addEventListener("click", () => {
+          detailCard.hidden = true;
+        });
+        document.addEventListener("keydown", event => {
+          if (event.key === "Escape" && !detailCard.hidden) detailCard.hidden = true;
         });
 
         document.getElementById("session-file-button").addEventListener("click", () => sessionFile.click());
