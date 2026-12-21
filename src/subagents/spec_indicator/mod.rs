@@ -84,6 +84,11 @@ pub(crate) async fn expand(
     user_prompt: &str,
     interpreted_specification: &str,
 ) -> Result<IndicatorSpec> {
+    eprintln!(
+        "[indicator-agent] specIndicator expanding request (prompt={} characters, accepted_specification={} characters)",
+        user_prompt.chars().count(),
+        interpreted_specification.chars().count()
+    );
     let response = llm
         .complete(
             "specIndicator",
@@ -93,9 +98,32 @@ pub(crate) async fn expand(
             ),
         )
         .await?;
-    let spec: IndicatorSpec = serde_json::from_str(strip_fence(&response))
-        .context("specIndicator no devolvió una especificación JSON válida")?;
-    validate(&spec)?;
+    eprintln!(
+        "[indicator-agent] specIndicator response received ({} characters)",
+        response.chars().count()
+    );
+    let spec: IndicatorSpec = match serde_json::from_str(strip_fence(&response))
+        .context("specIndicator no devolvió una especificación JSON válida")
+    {
+        Ok(spec) => spec,
+        Err(error) => {
+            eprintln!("[indicator-agent] specIndicator JSON parsing failed: {error:#}");
+            return Err(error);
+        }
+    };
+    if let Err(error) = validate(&spec) {
+        eprintln!("[indicator-agent] specIndicator validation failed: {error:#}");
+        return Err(error);
+    }
+    eprintln!(
+        "[indicator-agent] specIndicator contract validated (name={}, inputs={}, parameters={}, algorithm_steps={}, edge_cases={}, properties={})",
+        spec.name,
+        spec.inputs.len(),
+        spec.parameters.len(),
+        spec.algorithm.len(),
+        spec.edge_cases.len(),
+        spec.properties_to_test.len()
+    );
     Ok(spec)
 }
 

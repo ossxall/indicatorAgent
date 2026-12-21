@@ -4,12 +4,11 @@ use crate::{
 };
 use anyhow::{Context, Result, bail};
 use std::{
-    env,
-    fs::{self, OpenOptions},
+    env, fs,
     io::Write,
     path::{Path, PathBuf},
     process::Stdio,
-    time::Duration,
+    time::{Duration, Instant},
 };
 use tokio::{process::Command, time::timeout};
 
@@ -112,6 +111,10 @@ pub(crate) fn save_expanded_spec(output_dir: &Path, spec: &IndicatorSpec) -> Res
     let path = indicator_dir.join("spec.json");
     let contents = format!("{}\n", spec_indicator::to_prompt_json(spec)?);
     write_file(path.clone(), &contents)?;
+    eprintln!(
+        "[indicator-agent] expanded specification saved (existing file replaced if present): {}",
+        path.display()
+    );
     Ok(path)
 }
 
@@ -126,8 +129,10 @@ pub(crate) async fn build_and_test(
     let module_name = slugify(&spec.name);
 
     for attempt in 1..=MAX_ATTEMPTS {
+        let attempt_started = Instant::now();
         eprintln!(
-            "[indicator-agent] specBuilder attempt {attempt}/{MAX_ATTEMPTS}: generating TypeScript"
+            "[indicator-agent] specBuilder attempt {attempt}/{MAX_ATTEMPTS} started (indicator={})",
+            spec.name
         );
         let spec_json = spec_indicator::to_prompt_json(&spec)?;
         let code_prompt = format!(
@@ -142,6 +147,9 @@ pub(crate) async fn build_and_test(
             Ok(response) => response,
             Err(error) => {
                 last_diagnostics = format!("falló la generación TypeScript: {error:#}");
+                eprintln!(
+                    "[indicator-agent] specBuilder TypeScript generation failed on attempt {attempt}: {error:#}"
+                );
                 previous_diagnostics.clone_from(&last_diagnostics);
                 if attempt < MAX_ATTEMPTS {
                     continue;
@@ -150,6 +158,10 @@ pub(crate) async fn build_and_test(
             }
         };
         let source = strip_fence(&source).trim().to_owned();
+        eprintln!(
+            "[indicator-agent] specBuilder TypeScript received on attempt {attempt} ({} characters)",
+            source.chars().count()
+        );
 
         let test_prompt = format!(
             "Especificación:\n{spec_json}\n\nNombre del módulo TypeScript local: ./{module_name}.js\n\n\
@@ -168,6 +180,9 @@ pub(crate) async fn build_and_test(
             Ok(response) => response,
             Err(error) => {
                 last_diagnostics = format!("falló la generación de tests: {error:#}");
+                eprintln!(
+                    "[indicator-agent] specBuilder test generation failed on attempt {attempt}: {error:#}"
+                );
                 previous_diagnostics.clone_from(&last_diagnostics);
                 if attempt < MAX_ATTEMPTS {
                     continue;
@@ -176,16 +191,32 @@ pub(crate) async fn build_and_test(
             }
         };
         let tests = strip_fence(&tests).trim().to_owned();
+        eprintln!(
+            "[indicator-agent] specBuilder tests received on attempt {attempt} ({} characters)",
+            tests.chars().count()
+        );
 
         let validation = validate_generated_files(&source, &tests, &module_name, &spec);
-        let test_result = if let Err(error) = validation {
-            Err(format!("validación estática: {error:#}"))
-        } else {
-            run_validation(&source, &tests, &module_name).await
+        let test_result = match validation {
+            Err(error) => {
+                eprintln!(
+                    "[indicator-agent] specBuilder static validation failed on attempt {attempt}: {error:#}"
+                );
+                Err(format!("validación estática: {error:#}"))
+            }
+            Ok(()) => {
+                eprintln!(
+                    "[indicator-agent] specBuilder static validation passed on attempt {attempt}"
+                );
+                run_validation(&source, &tests, &module_name).await
+            }
         };
         match test_result {
             Ok(()) => {
-                eprintln!("[indicator-agent] specBuilder attempt {attempt}/{MAX_ATTEMPTS} passed");
+                eprintln!(
+                    "[indicator-agent] specBuilder attempt {attempt}/{MAX_ATTEMPTS} passed (elapsed={:.1}s)",
+                    attempt_started.elapsed().as_secs_f64()
+                );
                 return Ok(BuildResult::Passed {
                     source,
                     tests,
@@ -195,17 +226,34 @@ pub(crate) async fn build_and_test(
             }
             Err(diagnostics) => {
                 eprintln!(
-                    "[indicator-agent] specBuilder attempt {attempt}/{MAX_ATTEMPTS} failed validation"
+                    "[indicator-agent] specBuilder attempt {attempt}/{MAX_ATTEMPTS} failed validation ({} diagnostic characters, elapsed={:.1}s)",
+                    diagnostics.chars().count(),
+                    attempt_started.elapsed().as_secs_f64()
                 );
                 last_diagnostics = bounded(&diagnostics, 12_000);
+                eprintln!(
+                    "[indicator-agent] specBuilder diagnostic excerpt: {:?}",
+                    bounded(&last_diagnostics, 1_000)
+                );
                 if attempt < MAX_ATTEMPTS {
                     eprintln!(
-                        "[indicator-agent] requesting specification/code repair for attempt {}",
-                        attempt + 1
+                        "[indicator-agent] requesting specification/code repair for attempt {} (diagnostic={} characters)",
+                        attempt + 1,
+                        last_diagnostics.chars().count()
                     );
                     match revise_spec(llm, &spec, &last_diagnostics).await {
-                        Ok(revised) => spec = revised,
+                        Ok(revised) => {
+                            eprintln!(
+                                "[indicator-agent] repaired specification accepted (name={}, inputs={}, parameters={}, properties={})",
+                                revised.name,
+                                revised.inputs.len(),
+                                revised.parameters.len(),
+                                revised.properties_to_test.len()
+                            );
+                            spec = revised;
+                        }
                         Err(error) => {
+                            eprintln!("[indicator-agent] specification repair failed: {error:#}");
                             previous_diagnostics = format!(
                                 "{last_diagnostics}\nNo se pudo reparar la especificación: {error:#}"
                             );
@@ -229,6 +277,10 @@ async fn revise_spec(
     spec: &IndicatorSpec,
     diagnostics: &str,
 ) -> Result<IndicatorSpec> {
+    eprintln!(
+        "[indicator-agent] specBuilder requesting specification repair (diagnostic={} characters)",
+        diagnostics.chars().count()
+    );
     let response = llm
         .complete(
             "specBuilder/spec-repair",
@@ -240,9 +292,13 @@ async fn revise_spec(
             ),
         )
         .await?;
+    eprintln!(
+        "[indicator-agent] specification repair response received ({} characters)",
+        response.chars().count()
+    );
     let revised: IndicatorSpec = serde_json::from_str(strip_fence(&response))
         .context("la reparación no devolvió una especificación JSON válida")?;
-    spec_indicator::validate(&revised)?;
+    spec_indicator::validate(&revised).context("la especificación reparada no es válida")?;
     Ok(revised)
 }
 
@@ -342,6 +398,10 @@ fn contains_forbidden_identifier(source: &str) -> bool {
 
 async fn run_validation(source: &str, tests: &str, module_name: &str) -> Result<(), String> {
     let workspace = tempfile::tempdir().map_err(|error| error.to_string())?;
+    eprintln!(
+        "[indicator-agent] validation workspace created: {}",
+        workspace.path().display()
+    );
     write_file(workspace.path().join(format!("{module_name}.ts")), source)
         .map_err(|error| error.to_string())?;
     write_file(
@@ -429,6 +489,13 @@ async fn run_command(
     current_dir: &Path,
     limit: Duration,
 ) -> Result<CommandOutput, String> {
+    let command_label = format!("{program} {}", args.join(" "));
+    let started = Instant::now();
+    eprintln!(
+        "[indicator-agent] validation command started: {command_label} (timeout={}s, cwd={})",
+        limit.as_secs(),
+        current_dir.display()
+    );
     let mut command = Command::new(program);
     command
         .args(args)
@@ -441,12 +508,37 @@ async fn run_command(
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true);
-    let output = timeout(limit, command.output())
-        .await
-        .map_err(|_| format!("{program} excedió el tiempo límite"))?
-        .map_err(|error| format!("no se pudo iniciar {program}: {error}"))?;
+    let output = match timeout(limit, command.output()).await {
+        Err(_) => {
+            eprintln!(
+                "[indicator-agent] validation command timed out: {command_label} (elapsed={:.1}s)",
+                started.elapsed().as_secs_f64()
+            );
+            return Err(format!("{program} excedió el tiempo límite"));
+        }
+        Ok(Err(error)) => {
+            eprintln!(
+                "[indicator-agent] validation command could not start: {command_label}: {error}"
+            );
+            return Err(format!("no se pudo iniciar {program}: {error}"));
+        }
+        Ok(Ok(output)) => output,
+    };
     let mut combined = String::from_utf8_lossy(&output.stdout).into_owned();
     combined.push_str(&String::from_utf8_lossy(&output.stderr));
+    eprintln!(
+        "[indicator-agent] validation command finished: {command_label} (success={}, exit_code={:?}, output={} bytes, elapsed={:.1}s)",
+        output.status.success(),
+        output.status.code(),
+        combined.len(),
+        started.elapsed().as_secs_f64()
+    );
+    if !output.status.success() {
+        eprintln!(
+            "[indicator-agent] validation command output excerpt: {:?}",
+            bounded(&combined, 1_000)
+        );
+    }
     Ok(CommandOutput {
         success: output.status.success(),
         output: combined,
@@ -512,36 +604,28 @@ pub(crate) fn save_artifacts(
         .iter()
         .map(|(filename, _)| indicator_dir.join(filename))
         .collect::<Vec<_>>();
-    if let Some(existing) = targets.iter().find(|target| target.exists()) {
-        bail!(
-            "no se sobrescribe un archivo existente: {}",
-            existing.display()
-        );
+    let mut staged = Vec::with_capacity(artifacts.len());
+    for (target, (_, contents)) in targets.iter().zip(&artifacts) {
+        let mut temporary = tempfile::NamedTempFile::new_in(&indicator_dir)
+            .context("no se pudo crear un archivo temporal de salida")?;
+        temporary
+            .write_all(contents.as_bytes())
+            .with_context(|| format!("no se pudo preparar {}", target.display()))?;
+        staged.push((temporary, target.clone()));
     }
 
-    let stage = tempfile::tempdir_in(&indicator_dir)
-        .context("no se pudo crear el directorio temporal de salida")?;
-    for (filename, contents) in &artifacts {
-        write_file(stage.path().join(filename), contents)?;
+    for (temporary, target) in staged {
+        temporary
+            .persist(&target)
+            .map_err(|error| error.error)
+            .with_context(|| format!("no se pudo guardar o reemplazar {}", target.display()))?;
     }
 
-    let mut committed = Vec::new();
-    for (target, (filename, _)) in targets.iter().zip(&artifacts) {
-        if let Err(error) = fs::hard_link(stage.path().join(filename), target) {
-            for created in committed {
-                let _ = fs::remove_file(created);
-            }
-            if error.kind() == std::io::ErrorKind::AlreadyExists {
-                bail!(
-                    "no se sobrescribe un archivo existente: {}",
-                    target.display()
-                );
-            }
-            return Err(error).with_context(|| format!("no se pudo guardar {}", target.display()));
-        }
-        committed.push(target.clone());
-    }
-
+    eprintln!(
+        "[indicator-agent] saved or replaced {} indicator artifacts in {}",
+        targets.len(),
+        indicator_dir.display()
+    );
     Ok(ArtifactPaths {
         source: targets[0].clone(),
         tests: targets[1].clone(),
@@ -549,13 +633,20 @@ pub(crate) fn save_artifacts(
 }
 
 fn write_file(path: PathBuf, contents: &str) -> Result<()> {
-    let mut file = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&path)
-        .with_context(|| format!("no se pudo crear {}", path.display()))?;
-    file.write_all(contents.as_bytes())
-        .with_context(|| format!("no se pudo escribir {}", path.display()))
+    let parent = path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let mut temporary = tempfile::NamedTempFile::new_in(parent)
+        .with_context(|| format!("no se pudo preparar {}", path.display()))?;
+    temporary
+        .write_all(contents.as_bytes())
+        .with_context(|| format!("no se pudo escribir {}", path.display()))?;
+    temporary
+        .persist(&path)
+        .map_err(|error| error.error)
+        .with_context(|| format!("no se pudo guardar o reemplazar {}", path.display()))
+        .map(|_| ())
 }
 
 fn slugify(name: &str) -> String {
@@ -680,7 +771,7 @@ test("constant", () => fc.assert(fc.property(fc.array(fc.constant(2)), (C) => {
     }
 
     #[test]
-    fn saves_artifacts_per_indicator_without_overwriting() {
+    fn saves_artifacts_per_indicator_and_overwrites_previous_files() {
         let output = tempfile::tempdir().unwrap();
         let paths = save_artifacts(
             output.path(),
@@ -700,15 +791,25 @@ test("constant", () => fc.assert(fc.property(fc.array(fc.constant(2)), (C) => {
                 .is_file()
         );
 
-        assert!(
-            save_artifacts(
-                output.path(),
-                "SimpleAverage",
-                "overwritten",
-                "overwritten",
-                &package_json(),
-            )
-            .is_err()
+        let replacement = save_artifacts(
+            output.path(),
+            "SimpleAverage",
+            "replacement source",
+            "replacement tests",
+            "replacement package",
+        )
+        .unwrap();
+        assert_eq!(
+            fs::read_to_string(replacement.source).unwrap(),
+            "replacement source"
+        );
+        assert_eq!(
+            fs::read_to_string(replacement.tests).unwrap(),
+            "replacement tests"
+        );
+        assert_eq!(
+            fs::read_to_string(output.path().join("simple_average").join("package.json")).unwrap(),
+            "replacement package"
         );
         assert!(
             save_artifacts(
@@ -723,13 +824,18 @@ test("constant", () => fc.assert(fc.property(fc.array(fc.constant(2)), (C) => {
     }
 
     #[test]
-    fn saves_expanded_spec_as_structured_json_without_overwriting() {
+    fn saves_expanded_spec_as_structured_json_and_replaces_previous_file() {
         let output = tempfile::tempdir().unwrap();
         let path = save_expanded_spec(output.path(), &spec()).unwrap();
         let saved: IndicatorSpec = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
         assert_eq!(saved.name, "SimpleAverage");
         assert_eq!(saved.inputs[0].field, "C");
-        assert!(save_expanded_spec(output.path(), &spec()).is_err());
+
+        let mut replacement = spec();
+        replacement.summary = "Updated moving average".into();
+        save_expanded_spec(output.path(), &replacement).unwrap();
+        let saved: IndicatorSpec = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        assert_eq!(saved.summary, "Updated moving average");
     }
 
     #[test]

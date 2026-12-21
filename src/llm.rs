@@ -1,6 +1,7 @@
 use anyhow::{Context, Result, bail};
 use reqwest::Client;
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
+use serde_json::Value;
 use std::{
     env,
     time::{Duration, Instant},
@@ -33,21 +34,6 @@ struct ChatMessage<'a> {
     content: &'a str,
 }
 
-#[derive(Deserialize)]
-struct ChatResponse {
-    choices: Vec<Choice>,
-}
-
-#[derive(Deserialize)]
-struct Choice {
-    message: AssistantMessage,
-}
-
-#[derive(Deserialize)]
-struct AssistantMessage {
-    content: Option<String>,
-}
-
 impl LlmClient {
     pub(crate) fn from_env() -> Result<Self> {
         let api_key = env::var("OPENCODE_API_KEY")
@@ -76,7 +62,12 @@ impl LlmClient {
 
     pub(crate) async fn complete(&self, phase: &str, system: &str, user: &str) -> Result<String> {
         let started = Instant::now();
-        eprintln!("[indicator-agent] OpenCode request started: {phase}");
+        eprintln!(
+            "[indicator-agent] OpenCode request started: {phase} (model={}, system_prompt={} characters, user_prompt={} characters)",
+            self.model,
+            system.chars().count(),
+            user.chars().count()
+        );
         let request = ChatRequest {
             model: &self.model,
             messages: [
@@ -108,45 +99,275 @@ impl LlmClient {
                 } else {
                     "request"
                 };
-                eprintln!("[indicator-agent] OpenCode request failed: {phase} ({category})");
+                eprintln!(
+                    "[indicator-agent] OpenCode request failed: {phase} ({category}, {:.1}s)",
+                    started.elapsed().as_secs_f64()
+                );
                 anyhow::anyhow!("falló la conexión con OpenCode ({category})")
             })?;
         let status = response.status();
         if !status.is_success() {
-            eprintln!("[indicator-agent] OpenCode request failed: {phase} (HTTP {status})");
+            eprintln!(
+                "[indicator-agent] OpenCode request failed: {phase} (HTTP {status}, {:.1}s)",
+                started.elapsed().as_secs_f64()
+            );
             bail!("el proveedor IA respondió con HTTP {status}");
         }
+        eprintln!(
+            "[indicator-agent] OpenCode response headers received: {phase} (HTTP {status}, content_length={:?})",
+            response.content_length()
+        );
         if response
             .content_length()
             .is_some_and(|length| length > MAX_RESPONSE_BYTES as u64)
         {
+            eprintln!(
+                "[indicator-agent] OpenCode response rejected: {phase} (declared size exceeds {} bytes)",
+                MAX_RESPONSE_BYTES
+            );
             bail!("la respuesta del proveedor IA supera el tamaño permitido");
         }
         let mut bytes = Vec::new();
         loop {
-            let chunk = response
-                .chunk()
-                .await
-                .context("no se pudo leer la respuesta del proveedor IA")?;
+            let chunk = match response.chunk().await {
+                Ok(chunk) => chunk,
+                Err(error) => {
+                    eprintln!(
+                        "[indicator-agent] OpenCode response read failed: {phase} ({error}, {:.1}s)",
+                        started.elapsed().as_secs_f64()
+                    );
+                    return Err(error).context("no se pudo leer la respuesta del proveedor IA");
+                }
+            };
             let Some(chunk) = chunk else { break };
             if bytes.len().saturating_add(chunk.len()) > MAX_RESPONSE_BYTES {
+                eprintln!(
+                    "[indicator-agent] OpenCode response rejected: {phase} (streamed size exceeds {} bytes)",
+                    MAX_RESPONSE_BYTES
+                );
                 bail!("la respuesta del proveedor IA supera el tamaño permitido");
             }
             bytes.extend_from_slice(&chunk);
         }
-        let response: ChatResponse = serde_json::from_slice(&bytes)
-            .with_context(|| format!("respuesta OpenCode no válida durante {phase}"))?;
-        let content = response
-            .choices
-            .into_iter()
-            .next()
-            .and_then(|choice| choice.message.content)
-            .filter(|content| !content.trim().is_empty())
-            .with_context(|| format!("OpenCode devolvió una respuesta vacía durante {phase}"))?;
         eprintln!(
-            "[indicator-agent] OpenCode request completed: {phase} ({:.1}s)",
+            "[indicator-agent] OpenCode response body received: {phase} ({} bytes)",
+            bytes.len()
+        );
+        let response: Value = match serde_json::from_slice(&bytes)
+            .with_context(|| format!("respuesta OpenCode no válida durante {phase}"))
+        {
+            Ok(response) => response,
+            Err(error) => {
+                eprintln!("[indicator-agent] OpenCode response JSON invalid: {phase}: {error:#}");
+                return Err(error);
+            }
+        };
+        let choices = response
+            .get("choices")
+            .and_then(Value::as_array)
+            .map_or(0, Vec::len);
+        let content = response
+            .get("choices")
+            .and_then(Value::as_array)
+            .and_then(|choices| choices.iter().find_map(extract_choice_content));
+        let Some(content) = content else {
+            let diagnostic = describe_response(&response);
+            eprintln!(
+                "[indicator-agent] OpenCode response had no usable text: {phase} ({diagnostic})"
+            );
+            bail!(
+                "OpenCode devolvió una respuesta sin contenido de texto durante {phase}: {diagnostic}"
+            );
+        };
+        eprintln!(
+            "[indicator-agent] OpenCode request completed: {phase} (choices={choices}, content={} characters, elapsed={:.1}s)",
+            content.chars().count(),
             started.elapsed().as_secs_f64()
         );
         Ok(content)
+    }
+}
+
+fn extract_choice_content(choice: &Value) -> Option<String> {
+    let content = choice.get("message")?.get("content")?;
+    let text = match content {
+        Value::String(text) => text.clone(),
+        Value::Array(parts) => parts
+            .iter()
+            .filter_map(|part| part.get("text").and_then(Value::as_str))
+            .collect::<Vec<_>>()
+            .join("\n"),
+        _ => return None,
+    };
+    (!text.trim().is_empty()).then_some(text)
+}
+
+fn describe_response(response: &Value) -> String {
+    let choices = response.get("choices").and_then(Value::as_array);
+    let choices_summary = match choices {
+        Some(choices) if !choices.is_empty() => {
+            let summaries = choices
+                .iter()
+                .take(3)
+                .enumerate()
+                .map(|(index, choice)| describe_choice(index, choice))
+                .collect::<Vec<_>>()
+                .join("; ");
+            let remaining = choices.len().saturating_sub(3);
+            if remaining == 0 {
+                format!("choices=[{summaries}]")
+            } else {
+                format!("choices=[{summaries}; {remaining} more]")
+            }
+        }
+        Some(_) => "choices=[]".to_owned(),
+        None => format!("choices_field={}", value_shape(response.get("choices"))),
+    };
+
+    let provider_error = response.get("error").map_or_else(
+        || "provider_error=missing".to_owned(),
+        |error| {
+            let code = error
+                .get("code")
+                .map_or_else(|| "missing".to_owned(), |value| value_label(Some(value)));
+            let error_type = error
+                .get("type")
+                .map_or_else(|| "missing".to_owned(), |value| value_label(Some(value)));
+            let message = error
+                .get("message")
+                .map_or_else(|| "missing".to_owned(), |value| value_excerpt(Some(value)));
+            format!("provider_error=(type={error_type}, code={code}, message={message})")
+        },
+    );
+
+    format!("{choices_summary}, {provider_error}")
+}
+
+fn describe_choice(index: usize, choice: &Value) -> String {
+    let message = choice.get("message");
+    let message_keys = message
+        .and_then(Value::as_object)
+        .map(|message| {
+            message
+                .keys()
+                .take(12)
+                .map(|key| format!("{key:?}"))
+                .collect::<Vec<_>>()
+                .join(",")
+        })
+        .unwrap_or_else(|| "unavailable".to_owned());
+    let role = message
+        .and_then(|message| message.get("role"))
+        .map_or_else(|| "missing".to_owned(), |value| value_label(Some(value)));
+    let content = message
+        .and_then(|message| message.get("content"))
+        .map_or_else(|| "missing".to_owned(), |value| value_shape(Some(value)));
+    let refusal = message
+        .and_then(|message| message.get("refusal"))
+        .map_or_else(|| "missing".to_owned(), |value| value_excerpt(Some(value)));
+    let tool_calls = message
+        .and_then(|message| message.get("tool_calls"))
+        .map_or_else(|| "missing".to_owned(), |value| value_shape(Some(value)));
+    let reasoning = ["reasoning_content", "reasoning", "analysis"]
+        .iter()
+        .filter_map(|key| {
+            message
+                .and_then(|message| message.get(*key))
+                .map(|value| format!("{key}={}", value_shape(Some(value))))
+        })
+        .collect::<Vec<_>>();
+    let reasoning = if reasoning.is_empty() {
+        "missing".to_owned()
+    } else {
+        reasoning.join(",")
+    };
+    let finish_reason = choice
+        .get("finish_reason")
+        .map_or_else(|| "missing".to_owned(), |value| value_label(Some(value)));
+
+    format!(
+        "choice[{index}](finish_reason={finish_reason}, role={role}, content={content}, refusal={refusal}, tool_calls={tool_calls}, reasoning={reasoning}, message_keys=[{message_keys}])"
+    )
+}
+
+fn value_shape(value: Option<&Value>) -> String {
+    match value {
+        None => "missing".to_owned(),
+        Some(Value::Null) => "null".to_owned(),
+        Some(Value::String(text)) => format!("string({} chars)", text.chars().count()),
+        Some(Value::Array(values)) => format!("array({} items)", values.len()),
+        Some(Value::Object(values)) => format!("object({} keys)", values.len()),
+        Some(Value::Bool(_)) => "boolean".to_owned(),
+        Some(Value::Number(_)) => "number".to_owned(),
+    }
+}
+
+fn value_label(value: Option<&Value>) -> String {
+    match value {
+        Some(Value::String(text)) => {
+            let shortened = text.chars().take(80).collect::<String>();
+            format!("string({shortened:?})")
+        }
+        _ => value_shape(value),
+    }
+}
+
+fn value_excerpt(value: Option<&Value>) -> String {
+    match value {
+        Some(Value::String(text)) => {
+            let mut shortened = text.chars().take(240).collect::<String>();
+            if text.chars().count() > 240 {
+                shortened.push_str("…");
+            }
+            format!("string({shortened:?})")
+        }
+        _ => value_shape(value),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn extracts_text_from_string_or_text_blocks() {
+        let string_choice = json!({"message": {"content": "indicator code"}});
+        assert_eq!(
+            extract_choice_content(&string_choice).as_deref(),
+            Some("indicator code")
+        );
+
+        let blocks_choice = json!({"message": {"content": [
+            {"type": "text", "text": "first"},
+            {"type": "text", "text": "second"}
+        ]}});
+        assert_eq!(
+            extract_choice_content(&blocks_choice).as_deref(),
+            Some("first\nsecond")
+        );
+    }
+
+    #[test]
+    fn no_content_diagnostic_explains_response_shape_without_logging_reasoning() {
+        let response = json!({
+            "choices": [{
+                "finish_reason": "stop",
+                "message": {
+                    "role": "assistant",
+                    "content": null,
+                    "refusal": "The response was refused",
+                    "reasoning_content": "private reasoning",
+                    "tool_calls": []
+                }
+            }]
+        });
+
+        let diagnostic = describe_response(&response);
+        assert!(diagnostic.contains("finish_reason=string(\"stop\")"));
+        assert!(diagnostic.contains("content=null"));
+        assert!(diagnostic.contains("refusal=string(\"The response was refused\")"));
+        assert!(diagnostic.contains("reasoning_content=string(17 chars)"));
+        assert!(!diagnostic.contains("private reasoning"));
     }
 }

@@ -7,7 +7,7 @@ use crate::{
     },
 };
 use anyhow::Result;
-use std::path::Path;
+use std::{path::Path, time::Instant};
 
 pub(crate) enum RunOutcome {
     Rejected {
@@ -27,20 +27,36 @@ pub(crate) async fn run(
     output_dir: &Path,
     debug_save_spec: bool,
 ) -> Result<RunOutcome> {
+    let started = Instant::now();
     eprintln!("[indicator-agent] master started request");
+    eprintln!(
+        "[indicator-agent] master input size: {} characters",
+        user_prompt.chars().count()
+    );
     eprintln!("[indicator-agent] master dispatching to Interpreter");
     match interpreter::interpret(llm, user_prompt).await? {
         Interpretation::Reject { reason } => {
-            eprintln!("[indicator-agent] Interpreter rejected request");
+            eprintln!(
+                "[indicator-agent] Interpreter rejected request (reason={} characters, elapsed={:.1}s)",
+                reason.chars().count(),
+                started.elapsed().as_secs_f64()
+            );
             Ok(RunOutcome::Rejected { reason })
         }
         Interpretation::Accept { specification } => {
-            eprintln!("[indicator-agent] Interpreter accepted; dispatching to specIndicator");
+            eprintln!(
+                "[indicator-agent] Interpreter accepted (specification={} characters); dispatching to specIndicator",
+                specification.chars().count()
+            );
             let spec = spec_indicator::expand(llm, user_prompt, &specification).await?;
             eprintln!(
-                "[indicator-agent] specIndicator produced {} with {} test properties",
+                "[indicator-agent] specIndicator produced {} ({} inputs, {} parameters, {} algorithm steps, {} edge cases, {} test properties)",
                 spec.name,
-                spec.properties_to_test.len()
+                spec.inputs.len(),
+                spec.parameters.len(),
+                spec.algorithm.len(),
+                spec.edge_cases.len(),
+                spec.properties_to_test.len(),
             );
             if let Some(path) =
                 spec_builder::save_expanded_spec_if_enabled(output_dir, &spec, debug_save_spec)?
@@ -58,6 +74,9 @@ pub(crate) async fn run(
                     package_json,
                     attempts,
                 } => {
+                    eprintln!(
+                        "[indicator-agent] specBuilder passed after {attempts} attempt(s); saving artifacts"
+                    );
                     let paths = spec_builder::save_artifacts(
                         output_dir,
                         &spec.name,
@@ -66,8 +85,10 @@ pub(crate) async fn run(
                         &package_json,
                     )?;
                     eprintln!(
-                        "[indicator-agent] indicator saved and validated: {}",
-                        paths.source.display()
+                        "[indicator-agent] indicator artifacts saved and validated (code={}, tests={}, total_elapsed={:.1}s)",
+                        paths.source.display(),
+                        paths.tests.display(),
+                        started.elapsed().as_secs_f64()
                     );
                     Ok(RunOutcome::Created {
                         source_path: paths.source,
@@ -76,6 +97,11 @@ pub(crate) async fn run(
                     })
                 }
                 BuildResult::Failed { attempts, details } => {
+                    eprintln!(
+                        "[indicator-agent] specBuilder exhausted {attempts} attempts (last diagnostic={} characters, total_elapsed={:.1}s)",
+                        details.chars().count(),
+                        started.elapsed().as_secs_f64()
+                    );
                     anyhow::bail!(
                         "No se pudo validar el indicador tras {attempts} intentos. Último error:\n{details}"
                     )

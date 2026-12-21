@@ -30,7 +30,14 @@ el indicador.
 Con `INDICATOR_AGENT_DEBUG_SAVE_SPEC=true`, `master` guarda la especificación
 ampliada como `spec.json` en la carpeta del indicador inmediatamente después de
 generarla. El valor predeterminado es `false`; activarlo no cambia la validación
-ni el guardado del código y los tests.
+ni el guardado del código y los tests. Si ya hay archivos para ese indicador,
+la especificación y los artefactos generados se reemplazan al guardar una nueva
+versión.
+
+El agente informa su progreso por `stderr`: etapas y decisiones de los
+subagentes, tamaños de respuestas, tiempos, validaciones, comandos ejecutados y
+diagnósticos acotados cuando falla una prueba. No imprime la clave de API ni el
+contenido completo de los prompts o respuestas del modelo.
 
 ## Uso
 

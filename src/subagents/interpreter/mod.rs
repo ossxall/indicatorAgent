@@ -35,6 +35,10 @@ pub(crate) enum Interpretation {
 }
 
 pub(crate) async fn interpret(llm: &LlmClient, prompt: &str) -> Result<Interpretation> {
+    eprintln!(
+        "[indicator-agent] Interpreter analyzing request ({} characters)",
+        prompt.chars().count()
+    );
     let output = llm
         .complete(
             "Interpreter",
@@ -42,12 +46,30 @@ pub(crate) async fn interpret(llm: &LlmClient, prompt: &str) -> Result<Interpret
             &format!("Mensaje del usuario:\n{}", prompt.trim()),
         )
         .await?;
-    let parsed: InterpreterOutput = serde_json::from_str(strip_fence(&output))
-        .context("Interpreter no devolvió el JSON requerido")?;
+    eprintln!(
+        "[indicator-agent] Interpreter response received ({} characters)",
+        output.chars().count()
+    );
+    let parsed: InterpreterOutput = match serde_json::from_str(strip_fence(&output))
+        .context("Interpreter no devolvió el JSON requerido")
+    {
+        Ok(parsed) => parsed,
+        Err(error) => {
+            eprintln!("[indicator-agent] Interpreter response parsing failed: {error:#}");
+            return Err(error);
+        }
+    };
 
     match parsed {
         InterpreterOutput::RejectRequest { reason } => {
+            eprintln!(
+                "[indicator-agent] Interpreter chose reject_request (reason={} characters)",
+                reason.chars().count()
+            );
             let reason = if reason.trim().is_empty() {
+                eprintln!(
+                    "[indicator-agent] Interpreter returned an empty rejection reason; using fallback"
+                );
                 "Describe qué indicador quieres y al menos una regla concreta de cálculo (por ejemplo, el precio de entrada y un periodo).".to_owned()
             } else {
                 reason.trim().to_owned()
@@ -56,11 +78,18 @@ pub(crate) async fn interpret(llm: &LlmClient, prompt: &str) -> Result<Interpret
         }
         InterpreterOutput::CreateIndicator { specification } => {
             if specification.trim().is_empty() {
+                eprintln!(
+                    "[indicator-agent] Interpreter chose create_indicator but returned an empty specification"
+                );
                 return Ok(Interpretation::Reject {
                     reason: "La petición no incluye una especificación concreta del indicador."
                         .to_owned(),
                 });
             }
+            eprintln!(
+                "[indicator-agent] Interpreter accepted indicator request (specification={} characters)",
+                specification.chars().count()
+            );
             Ok(Interpretation::Accept {
                 specification: specification.trim().to_owned(),
             })
