@@ -30,7 +30,7 @@ impl Config {
     pub(crate) fn from_env() -> Result<Self> {
         let output_dir = env::var_os("INDICATOR_AGENT_OUTPUT_DIR")
             .map(PathBuf::from)
-            .unwrap_or_else(|| "generated_indicators".into());
+            .unwrap_or_else(|| "sessions/indicator".into());
         let debug_save_spec = match env::var("INDICATOR_AGENT_DEBUG_SAVE_SPEC") {
             Ok(value) => parse_bool(&value).with_context(
                 || "INDICATOR_AGENT_DEBUG_SAVE_SPEC debe ser true/false, yes/no, on/off o 1/0",

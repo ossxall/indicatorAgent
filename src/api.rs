@@ -266,20 +266,20 @@ mod tests {
 
     #[test]
     fn extracts_the_generated_html_preview_path() {
-        let stdout = "Indicator generated.\nVista: generated_indicators/my_rsi/index.html\n";
+        let stdout = "Indicator generated.\nVista: sessions/indicator/my_rsi/index.html\n";
 
         assert_eq!(
-            preview_url_from_stdout(stdout, Path::new("generated_indicators")),
+            preview_url_from_stdout(stdout, Path::new("sessions/indicator")),
             Some("/generated_indicators/my_rsi/index.html".to_owned())
         );
     }
 
     #[test]
     fn does_not_expose_paths_outside_the_generated_indicator_directory() {
-        let stdout = "Vista: generated_indicators/../sessions/session.json\n";
+        let stdout = "Vista: sessions/indicator/../session.json\n";
 
         assert_eq!(
-            preview_url_from_stdout(stdout, Path::new("generated_indicators")),
+            preview_url_from_stdout(stdout, Path::new("sessions/indicator")),
             None
         );
     }

@@ -26,7 +26,7 @@ export INDICATOR_AGENT_MODEL="deepseek-v4.1-flash"
 # Para usar OpenRouter, configura también OPENROUTER_API_KEY y
 # INDICATOR_AGENT_PROVIDER=openrouter.
 # export INDICATOR_AGENT_OPENROUTER_MAX_OUTPUT_TOKENS=4096
-export INDICATOR_AGENT_OUTPUT_DIR="generated_indicators"
+export INDICATOR_AGENT_OUTPUT_DIR="sessions/indicator"
 # Embeddings opcionales; los valores predeterminados son los de /example:
 export INDICATOR_AGENT_EMBEDDING_ENDPOINT="https://opencode.ai/inference/openai/v1/embeddings"
 export INDICATOR_AGENT_EMBEDDING_MODEL="qwen3-embedding-8b"
@@ -181,25 +181,24 @@ persiste el fallo, continúa con la reparación de la implementación.
 Además, cada indicador debe pasar una prueba con 5.000 barras OHLCV
 deterministas. Puede reparar la especificación/código hasta cinco intentos.
 
-Los indicadores deben exportar `calculate(input)` y devolver una serie de
-números o `null` (por ejemplo, para el periodo de calentamiento). Los archivos
-aprobados se guardan en `generated_indicators/` (o en el directorio indicado
-por `INDICATOR_AGENT_OUTPUT_DIR`), cada indicador en su propia carpeta con el
-el código TypeScript y su compilación JavaScript, los tests, un `package.json` y
-un `index.html` de vista previa. Después
-de `specBuilder`, `visualBuilder` genera la página y configura una visualización
-de serie escalar con `open-charts`; usa datos OHLCV sintéticos alineados y un
-panel/escala independiente para no deformar indicadores con rangos distintos.
-La salida actual de `specBuilder` es `(number | null)[]`.
+Indicators must export `calculate(input)` and return a series of numbers or
+`null` (for example, during the warm-up period). Validated files are saved under
+`sessions/indicator/` by default (or in the directory configured by
+`INDICATOR_AGENT_OUTPUT_DIR`). Each indicator is stored in its own folder with
+the TypeScript source, compiled JavaScript, tests, a `package.json`, and a
+preview `index.html`. After `specBuilder`, `visualBuilder` creates the page and
+configures a scalar-series visualization with `open-charts`, using aligned
+synthetic OHLCV data and an independent panel/scale for indicators with
+different ranges. The current `specBuilder` output is `(number | null)[]`.
 
-Para ver la página generada, instala las dependencias de `open-charts` una vez y
-arranca su servidor local:
+To view the generated page, install the `open-charts` dependencies once and
+start its local server:
 
 ```sh
-npm --prefix generated_indicators/<slug> install --ignore-scripts
+npm --prefix sessions/indicator/<slug> install --ignore-scripts
 npm --prefix open-charts install
 npm --prefix open-charts run preview:generated
-# Abre http://127.0.0.1:5174/generated_indicators/<slug>/index.html
+# Open http://127.0.0.1:5174/generated_indicators/<slug>/index.html
 ```
 
 Para volver a ejecutar los tests desde la carpeta del indicador:
