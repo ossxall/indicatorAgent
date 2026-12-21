@@ -100,6 +100,7 @@ pub(crate) enum BuildResult {
 pub(crate) struct ArtifactPaths {
     pub(crate) source: PathBuf,
     pub(crate) tests: PathBuf,
+    pub(crate) index: PathBuf,
 }
 
 pub(crate) fn save_expanded_spec_if_enabled(
@@ -963,6 +964,7 @@ pub(crate) fn save_artifacts(
     source: &str,
     tests: &str,
     package_json: &str,
+    index_html: &str,
 ) -> Result<ArtifactPaths> {
     let name = slugify(indicator_name);
     let indicator_dir = output_dir.join(&name);
@@ -973,6 +975,7 @@ pub(crate) fn save_artifacts(
         (format!("{name}.test.ts"), tests),
         ("package.json".to_owned(), package_json),
         ("tsconfig.json".to_owned(), &tsconfig_json()),
+        ("index.html".to_owned(), index_html),
     ];
     let targets = artifacts
         .iter()
@@ -1003,6 +1006,7 @@ pub(crate) fn save_artifacts(
     Ok(ArtifactPaths {
         source: targets[0].clone(),
         tests: targets[1].clone(),
+        index: targets[4].clone(),
     })
 }
 
@@ -1023,7 +1027,7 @@ fn write_file(path: PathBuf, contents: &str) -> Result<()> {
         .map(|_| ())
 }
 
-fn slugify(name: &str) -> String {
+pub(crate) fn slugify(name: &str) -> String {
     let mut slug = String::new();
     for (index, character) in name.chars().enumerate() {
         if character.is_ascii_uppercase() && index > 0 {
@@ -1351,10 +1355,12 @@ import { calculate } from "node:fs";
             "export const calculate = () => [];",
             "test source",
             &package_json(),
+            "<html>preview</html>",
         )
         .unwrap();
         assert!(paths.source.is_file());
         assert!(paths.tests.is_file());
+        assert!(paths.index.is_file());
         assert!(
             output
                 .path()
@@ -1369,6 +1375,7 @@ import { calculate } from "node:fs";
             "replacement source",
             "replacement tests",
             "replacement package",
+            "<html>replacement preview</html>",
         )
         .unwrap();
         assert_eq!(
@@ -1378,6 +1385,10 @@ import { calculate } from "node:fs";
         assert_eq!(
             fs::read_to_string(replacement.tests).unwrap(),
             "replacement tests"
+        );
+        assert_eq!(
+            fs::read_to_string(replacement.index).unwrap(),
+            "<html>replacement preview</html>"
         );
         assert_eq!(
             fs::read_to_string(output.path().join("simple_average").join("package.json")).unwrap(),
@@ -1390,6 +1401,7 @@ import { calculate } from "node:fs";
                 "source",
                 "tests",
                 &package_json(),
+                "<html>preview</html>",
             )
             .is_ok()
         );

@@ -63,6 +63,7 @@ async fn main() -> Result<()> {
         master::RunOutcome::Created {
             source_path,
             test_path,
+            index_path,
             attempts,
         } => {
             eprintln!(
@@ -72,6 +73,7 @@ async fn main() -> Result<()> {
             println!("Indicador generado y probado correctamente.");
             println!("Código: {}", source_path.display());
             println!("Tests:  {}", test_path.display());
+            println!("Vista:  {}", index_path.display());
             println!("Intentos: {attempts}");
         }
     }

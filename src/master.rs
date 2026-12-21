@@ -3,7 +3,7 @@ use crate::{
     subagents::{
         interpreter::{self, Interpretation},
         spec_builder::{self, BuildResult},
-        spec_indicator,
+        spec_indicator, visual_builder,
     },
 };
 use anyhow::Result;
@@ -16,6 +16,7 @@ pub(crate) enum RunOutcome {
     Created {
         source_path: std::path::PathBuf,
         test_path: std::path::PathBuf,
+        index_path: std::path::PathBuf,
         attempts: usize,
     },
 }
@@ -75,7 +76,12 @@ pub(crate) async fn run(
                     attempts,
                 } => {
                     eprintln!(
-                        "[indicator-agent] specBuilder passed after {attempts} attempt(s); saving artifacts"
+                        "[indicator-agent] specBuilder passed after {attempts} attempt(s); dispatching to visualBuilder"
+                    );
+                    let index_html = visual_builder::build_index_html(llm, &spec).await;
+                    eprintln!(
+                        "[indicator-agent] visualBuilder created index.html ({} characters); saving artifacts",
+                        index_html.chars().count()
                     );
                     let paths = spec_builder::save_artifacts(
                         output_dir,
@@ -83,16 +89,19 @@ pub(crate) async fn run(
                         &source,
                         &tests,
                         &package_json,
+                        &index_html,
                     )?;
                     eprintln!(
-                        "[indicator-agent] indicator artifacts saved and validated (code={}, tests={}, total_elapsed={:.1}s)",
+                        "[indicator-agent] indicator artifacts saved and validated (code={}, tests={}, preview={}, total_elapsed={:.1}s)",
                         paths.source.display(),
                         paths.tests.display(),
+                        paths.index.display(),
                         started.elapsed().as_secs_f64()
                     );
                     Ok(RunOutcome::Created {
                         source_path: paths.source,
                         test_path: paths.tests,
+                        index_path: paths.index,
                         attempts,
                     })
                 }
