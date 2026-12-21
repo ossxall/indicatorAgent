@@ -315,7 +315,7 @@ function startNewChat() {
 <template>
   <UApp>
     <div class="flex min-h-screen bg-[#080b12] text-[#e7eaf2]">
-      <aside class="hidden w-[260px] shrink-0 flex-col border-r border-[#20283a] bg-[#0c1019] px-4 py-5 md:flex">
+      <aside class="sticky top-0 hidden h-screen w-[260px] shrink-0 flex-col border-r border-[#20283a] bg-[#0c1019] px-4 py-5 md:flex">
         <div class="flex items-center gap-3 px-2">
           <div class="flex size-10 items-center justify-center rounded-xl bg-[#2563eb] text-white shadow-[0_6px_20px_rgba(37,99,235,0.28)]">
             <UIcon name="i-lucide-chart-no-axes-combined" class="size-5" />
