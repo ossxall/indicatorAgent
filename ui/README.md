@@ -1,6 +1,24 @@
-# ui
+# Indicator Agent Chat UI
 
-This template should help get you started developing with Vue 3 in Vite.
+A responsive Vue 3 chat interface for Indicator Agent. Without a chat service
+configured, it runs in demo mode and labels its sample replies as demos.
+
+## Connect a chat backend
+
+The browser can send chat history to a server-side proxy by setting
+`VITE_CHAT_API_URL` in a `ui/.env.local` file:
+
+```sh
+VITE_CHAT_API_URL=http://localhost:3000/api/chat
+```
+
+The endpoint should accept a `POST` request with a `messages` array containing
+`role` and `content` fields. It can return either `{ "reply": "..." }` or an
+OpenAI-compatible `{ "choices": [{ "message": { "content": "..." } }] }`
+response. Restart Vite after changing the environment file.
+
+Keep provider credentials on the server. Vite exposes `VITE_*` variables to
+the browser, so do not put API keys in the UI environment.
 
 ## Recommended IDE Setup
 
