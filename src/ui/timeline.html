@@ -42,7 +42,7 @@
       .toolbar-right { display: flex; align-items: center; gap: 12px; color: var(--muted); font-size: 12px; }
       .fit-button { border: 1px solid var(--border); color: #c6ccd6; background: var(--panel); border-radius: 7px; padding: 6px 10px; cursor: pointer; }
       .fit-button:hover { border-color: #485261; background: #1a1e26; }
-      .workspace { display: grid; grid-template-columns: minmax(0, 1fr) 310px; gap: 14px; align-items: start; }
+      .workspace { display: grid; grid-template-columns: minmax(0, 1fr); gap: 14px; align-items: start; }
       .timeline-card, .detail-card { border: 1px solid var(--border); border-radius: 11px; background: var(--panel); overflow: hidden; }
       .timeline-scroll { overflow: auto; max-height: min(68vh, 760px); scrollbar-color: #424a57 #15181e; }
       .timeline-inner { min-width: 100%; width: max-content; }
@@ -67,7 +67,7 @@
       .bar.marker { width: 9px !important; height: 9px; min-width: 9px; padding: 0; border-radius: 2px; transform: translateX(-4px) rotate(45deg); }
       .bar.marker:hover { transform: translateX(-4px) rotate(45deg) scale(1.2); }
       .empty { padding: 48px 24px; text-align: center; color: var(--muted); font-size: 13px; }
-      .detail-card { position: sticky; top: 14px; min-height: 240px; }
+      .detail-card { position: static; min-height: 240px; }
       .detail-head { padding: 15px 16px; border-bottom: 1px solid var(--border); font-size: 12px; font-weight: 600; }
       .detail-body { padding: 15px 16px; color: #b7bfcc; font-size: 12px; line-height: 1.55; }
       .detail-placeholder { color: #727b8a; }
