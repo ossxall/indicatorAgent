@@ -1,8 +1,8 @@
 mod config;
 mod connectors;
-mod master;
 mod session;
 mod subagents;
+mod workflow;
 
 use anyhow::{Context, Result};
 use session::SessionLogger;
@@ -14,8 +14,8 @@ async fn main() -> Result<()> {
     eprintln!("[indicator-agent] starting session {}", session.id());
     let result = run(&session).await;
     let status = match &result {
-        Ok(master::RunOutcome::Rejected { .. }) => "rejected",
-        Ok(master::RunOutcome::Created { .. }) => "succeeded",
+        Ok(workflow::RunOutcome::Rejected { .. }) => "rejected",
+        Ok(workflow::RunOutcome::Created { .. }) => "succeeded",
         Err(error) => {
             session.record(
                 "request",
@@ -57,7 +57,7 @@ async fn main() -> Result<()> {
     result.map(|_| ())
 }
 
-async fn run(session: &SessionLogger) -> Result<master::RunOutcome> {
+async fn run(session: &SessionLogger) -> Result<workflow::RunOutcome> {
     let started = Instant::now();
     session.record("request", "started", None, None, None, None, None);
     let args = env::args().skip(1).collect::<Vec<_>>().join(" ");
@@ -203,7 +203,7 @@ async fn run(session: &SessionLogger) -> Result<master::RunOutcome> {
         }
     };
 
-    let outcome = master::run(
+    let outcome = workflow::run(
         &llm,
         &prompt,
         &config.output_dir,
@@ -221,7 +221,7 @@ async fn run(session: &SessionLogger) -> Result<master::RunOutcome> {
     })?;
 
     match &outcome {
-        master::RunOutcome::Rejected { reason } => {
+        workflow::RunOutcome::Rejected { reason } => {
             eprintln!(
                 "[indicator-agent] request rejected after {:.1}s",
                 started.elapsed().as_secs_f64()
@@ -238,7 +238,7 @@ async fn run(session: &SessionLogger) -> Result<master::RunOutcome> {
                 None,
             );
         }
-        master::RunOutcome::Created {
+        workflow::RunOutcome::Created {
             source_path,
             javascript_path,
             test_path,
