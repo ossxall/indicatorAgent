@@ -1,2 +1,68 @@
 # indicatorAgent
- indicatorAgent
+
+Agente de IA en Rust que convierte una especificación en lenguaje natural en
+un indicador TypeScript, lo valida con pruebas de propiedades de `fast-check`
+y solo guarda los archivos si todas las pruebas pasan.
+
+## Requisitos
+
+- Rust (edition 2024)
+- Node.js 22.14 o posterior y npm
+- Credencial de OpenCode (`OPENCODE_API_KEY`)
+
+## Configuración
+
+```sh
+export OPENCODE_API_KEY="..."
+# Opcionales:
+export INDICATOR_AGENT_ENDPOINT="https://opencode.ai/inference/openai/v1/chat/completions"
+export INDICATOR_AGENT_MODEL="deepseek-v4.1-flash"
+export INDICATOR_AGENT_OUTPUT_DIR="generated_indicators"
+# Solo para depuración; false por defecto:
+export INDICATOR_AGENT_DEBUG_SAVE_SPEC=false
+```
+
+El agente usa OpenCode con DeepSeek V4.1 Flash por defecto, mediante el endpoint
+OpenAI-compatible usado en `example/`. `INDICATOR_AGENT_ENDPOINT` y
+`INDICATOR_AGENT_MODEL` permiten cambiar endpoint y modelo. Las solicitudes
+incluyen el prompt del usuario y las etapas necesarias para generar y reparar
+el indicador.
+Con `INDICATOR_AGENT_DEBUG_SAVE_SPEC=true`, `master` guarda la especificación
+ampliada como `spec.json` en la carpeta del indicador inmediatamente después de
+generarla. El valor predeterminado es `false`; activarlo no cambia la validación
+ni el guardado del código y los tests.
+
+## Uso
+
+```sh
+cargo run -- "Crea un RSI con periodo configurable de 14, usando los cierres."
+```
+
+También se puede escribir el prompt por entrada estándar:
+
+```sh
+cargo run
+```
+
+El `master` coordina los subagentes `Interpreter`, `specIndicator` y
+`specBuilder`, cada uno en su propio directorio bajo `src/subagents/`.
+`Interpreter` rechaza peticiones que no solicitan un indicador o que no
+contienen una especificación mínima. `specIndicator` convierte la petición en
+un contrato estructurado que usa una o más series `O`, `H`, `L`, `C`, `V` o
+`T`, define la salida y enumera propiedades verificables. `specBuilder` genera
+por separado el código TypeScript y los tests de propiedades, los ejecuta en
+un entorno temporal aislado y puede reparar la especificación/código hasta
+cinco intentos.
+
+Los indicadores deben exportar `calculate(input)` y devolver una serie de
+números o `null` (por ejemplo, para el periodo de calentamiento). Los archivos
+aprobados se guardan en `generated_indicators/` (o en el directorio indicado
+por `INDICATOR_AGENT_OUTPUT_DIR`), cada indicador en su propia carpeta con el
+código, los tests y un `package.json`. Para volver a ejecutar los tests desde
+la carpeta del indicador:
+
+```sh
+npm install --ignore-scripts
+npm test
+```
+
