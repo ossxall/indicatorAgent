@@ -10,6 +10,10 @@ use std::{
 const DEFAULT_ENDPOINT: &str = "https://opencode.ai/inference/openai/v1/chat/completions";
 const DEFAULT_MODEL: &str = "deepseek-v4.1-flash";
 const MAX_RESPONSE_BYTES: usize = 1_048_576;
+const DEFAULT_REASONING_MAX_TOKENS: u32 = 4_096;
+const RETRY_REASONING_MAX_TOKENS: u32 = 1_024;
+const TEST_REASONING_MAX_TOKENS: u32 = 1_024;
+const TEST_RETRY_REASONING_MAX_TOKENS: u32 = 512;
 
 #[derive(Clone)]
 pub(crate) struct LlmClient {
@@ -62,11 +66,7 @@ impl LlmClient {
 
     pub(crate) async fn complete(&self, phase: &str, system: &str, user: &str) -> Result<String> {
         let started = Instant::now();
-        let reasoning_max_tokens = if phase.ends_with("/retry") {
-            1_024
-        } else {
-            4_096
-        };
+        let reasoning_max_tokens = reasoning_budget(phase);
         eprintln!(
             "[indicator-agent] OpenCode request started: {phase} (model={}, system_prompt={} characters, user_prompt={} characters, reasoning_max_tokens={reasoning_max_tokens})",
             self.model,
@@ -187,7 +187,10 @@ impl LlmClient {
         let Some(content) = content else {
             let diagnostic = describe_response(&response);
             eprintln!(
-                "[indicator-agent] OpenCode response had no usable text: {phase} ({diagnostic})"
+                "[indicator-agent] OpenCode response had no usable text: {phase} (elapsed={:.1}s, response_bytes={}, usage={}, {diagnostic})",
+                started.elapsed().as_secs_f64(),
+                bytes.len(),
+                describe_usage(&response)
             );
             bail!(
                 "OpenCode devolvió una respuesta sin contenido de texto durante {phase}: {diagnostic}"
@@ -195,15 +198,64 @@ impl LlmClient {
         };
         if finish_reason == "length" {
             eprintln!(
-                "[indicator-agent] OpenCode response may be truncated: {phase} (finish_reason=length)"
+                "[indicator-agent] OpenCode response truncated: {phase} (finish_reason=length, content={} characters, elapsed={:.1}s, usage={})",
+                content.chars().count(),
+                started.elapsed().as_secs_f64(),
+                describe_usage(&response)
             );
+            bail!("OpenCode truncó la respuesta durante {phase} (finish_reason=length)");
         }
         eprintln!(
-            "[indicator-agent] OpenCode request completed: {phase} (choices={choices}, finish_reason={finish_reason}, content={} characters, elapsed={:.1}s)",
+            "[indicator-agent] OpenCode request completed: {phase} (choices={choices}, finish_reason={finish_reason}, content={} characters, elapsed={:.1}s, usage={})",
             content.chars().count(),
-            started.elapsed().as_secs_f64()
+            started.elapsed().as_secs_f64(),
+            describe_usage(&response)
         );
         Ok(content)
+    }
+}
+
+fn describe_usage(response: &Value) -> String {
+    let Some(usage) = response.get("usage") else {
+        return "missing".to_owned();
+    };
+    let fields = [
+        ("prompt_tokens", usage.get("prompt_tokens")),
+        ("completion_tokens", usage.get("completion_tokens")),
+        ("total_tokens", usage.get("total_tokens")),
+        (
+            "reasoning_tokens",
+            usage
+                .get("completion_tokens_details")
+                .and_then(|details| details.get("reasoning_tokens")),
+        ),
+    ];
+    let values = fields
+        .into_iter()
+        .filter_map(|(name, value)| {
+            value
+                .and_then(Value::as_u64)
+                .map(|value| format!("{name}={value}"))
+        })
+        .collect::<Vec<_>>();
+    if values.is_empty() {
+        "unavailable".to_owned()
+    } else {
+        values.join(",")
+    }
+}
+
+fn reasoning_budget(phase: &str) -> u32 {
+    if phase.starts_with("specBuilder/tests") {
+        if phase.ends_with("/retry") {
+            TEST_RETRY_REASONING_MAX_TOKENS
+        } else {
+            TEST_REASONING_MAX_TOKENS
+        }
+    } else if phase.ends_with("/retry") {
+        RETRY_REASONING_MAX_TOKENS
+    } else {
+        DEFAULT_REASONING_MAX_TOKENS
     }
 }
 
@@ -336,7 +388,7 @@ fn value_excerpt(value: Option<&Value>) -> String {
         Some(Value::String(text)) => {
             let mut shortened = text.chars().take(240).collect::<String>();
             if text.chars().count() > 240 {
-                shortened.push_str("…");
+                shortened.push('…');
             }
             format!("string({shortened:?})")
         }
@@ -365,6 +417,31 @@ mod tests {
             extract_choice_content(&blocks_choice).as_deref(),
             Some("first\nsecond")
         );
+    }
+
+    #[test]
+    fn test_generation_uses_a_smaller_reasoning_budget() {
+        assert_eq!(reasoning_budget("specBuilder/tests"), 1_024);
+        assert_eq!(reasoning_budget("specBuilder/tests/retry"), 512);
+        assert_eq!(reasoning_budget("specBuilder/code"), 4_096);
+        assert_eq!(reasoning_budget("specBuilder/code/retry"), 1_024);
+    }
+
+    #[test]
+    fn usage_diagnostic_reports_token_counts_without_other_response_data() {
+        let response = json!({
+            "usage": {
+                "prompt_tokens": 123,
+                "completion_tokens": 456,
+                "total_tokens": 579,
+                "completion_tokens_details": { "reasoning_tokens": 300 }
+            }
+        });
+        assert_eq!(
+            describe_usage(&response),
+            "prompt_tokens=123,completion_tokens=456,total_tokens=579,reasoning_tokens=300"
+        );
+        assert_eq!(describe_usage(&json!({})), "missing");
     }
 
     #[test]

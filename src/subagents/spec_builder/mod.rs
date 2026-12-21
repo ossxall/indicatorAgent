@@ -58,16 +58,15 @@ Eres la etapa 2 de specBuilder. Escribe tests TypeScript ejecutables con
 fast-check para el módulo y especificación recibidos. Devuelve únicamente
 código TypeScript, sin Markdown.
 Usa `node:test`, `node:assert/strict`, `fast-check` y el módulo local indicado.
-Incluye al menos una propiedad con `fc.assert(fc.property(...))` para cada
-propiedad enumerada en `properties_to_test`, además de los casos de borde.
-Al menos una propiedad debe probar la longitud de salida, otra que cada valor
-no nulo es finito, y otra propiedad matemática específica. Las entradas
-aleatorias deben generar series del mismo largo y números finitos. Para cada
-propiedad, respeta exactamente el dominio y los límites descritos en la
-especificación; no los amplíes a todos los números finitos. En propiedades de
-aritmética flotante usa una tolerancia si la especificación la indica. Los
-parámetros deben respetar sus límites y ser enteros cuando así lo requiera su
-tipo.
+Genera exactamente una propiedad `fc.assert(fc.property(...))` por cada
+elemento de `properties_to_test`. Cubre también longitud de salida, finitud de
+resultados no nulos y una propiedad matemática específica; no dupliques una
+cobertura ya enumerada. Usa `{ numRuns: 50 }` en cada `fc.assert` para mantener
+acotado el tiempo de ejecución. Las entradas aleatorias deben generar series
+del mismo largo y números finitos. Respeta exactamente el dominio y los límites
+descritos en la especificación, incluidos los parámetros enteros. En
+propiedades de aritmética flotante usa una tolerancia si la especificación la
+indica.
 Comprueba también entradas vacías, longitudes no coincidentes y/o parámetros
 inválidos si están especificados; comprueba que las entradas no finitas y los
 parámetros fuera de rango o no enteros se rechacen con el esquema Zod. La salida
@@ -158,6 +157,7 @@ pub(crate) async fn build_and_test(
     let mut spec = initial_spec.clone();
     let mut previous_failure_context = String::new();
     let mut last_diagnostics = String::new();
+    let mut cached_source: Option<String> = None;
     let module_name = slugify(&spec.name);
 
     for attempt in 1..=MAX_ATTEMPTS {
@@ -167,41 +167,52 @@ pub(crate) async fn build_and_test(
             spec.name
         );
         let spec_json = spec_indicator::to_prompt_json(&spec)?;
-        let code_prompt = format!(
-            "Intento {attempt}/{MAX_ATTEMPTS}\nEspecificación:\n{spec_json}\n\n\
-             Contexto del fallo anterior (vacío en el primer intento):\n{}",
-            bounded(&previous_failure_context, 12_000)
-        );
-        let code_phase = phase_for_attempt("specBuilder/code", attempt);
-        let source = match llm
-            .complete(&code_phase, CODE_SYSTEM_PROMPT, &code_prompt)
-            .await
-        {
-            Ok(response) => response,
-            Err(error) => {
-                last_diagnostics = format!("falló la generación TypeScript: {error:#}");
-                eprintln!(
-                    "[indicator-agent] specBuilder TypeScript generation failed on attempt {attempt}: {error:#}"
-                );
-                if attempt < MAX_ATTEMPTS {
-                    previous_failure_context = format_failure_context(
-                        attempt,
-                        "generación TypeScript",
-                        &last_diagnostics,
-                        None,
-                        None,
+        let reused_source = cached_source.is_some();
+        let source = if let Some(source) = cached_source.as_ref() {
+            eprintln!(
+                "[indicator-agent] specBuilder reusing TypeScript from previous attempt ({} characters); skipping code generation",
+                source.chars().count()
+            );
+            source.clone()
+        } else {
+            let code_prompt = format!(
+                "Intento {attempt}/{MAX_ATTEMPTS}\nEspecificación:\n{spec_json}\n\n\
+                 Contexto del fallo anterior (vacío en el primer intento):\n{}",
+                bounded(&previous_failure_context, 12_000)
+            );
+            let code_phase = phase_for_attempt("specBuilder/code", attempt);
+            let response = match llm
+                .complete(&code_phase, CODE_SYSTEM_PROMPT, &code_prompt)
+                .await
+            {
+                Ok(response) => response,
+                Err(error) => {
+                    last_diagnostics = format!("falló la generación TypeScript: {error:#}");
+                    eprintln!(
+                        "[indicator-agent] specBuilder TypeScript generation failed on attempt {attempt}: {error:#}"
                     );
-                    log_retry_context(attempt + 1, &previous_failure_context, false, false);
-                    continue;
+                    if attempt < MAX_ATTEMPTS {
+                        previous_failure_context = format_failure_context(
+                            attempt,
+                            "generación TypeScript",
+                            &last_diagnostics,
+                            None,
+                            None,
+                        );
+                        log_retry_context(attempt + 1, &previous_failure_context, false, false);
+                        continue;
+                    }
+                    break;
                 }
-                break;
-            }
+            };
+            let source = strip_fence(&response).trim().to_owned();
+            eprintln!(
+                "[indicator-agent] specBuilder TypeScript received on attempt {attempt} ({} characters)",
+                source.chars().count()
+            );
+            cached_source = Some(source.clone());
+            source
         };
-        let source = strip_fence(&source).trim().to_owned();
-        eprintln!(
-            "[indicator-agent] specBuilder TypeScript received on attempt {attempt} ({} characters)",
-            source.chars().count()
-        );
 
         let test_prompt = format!(
             "Especificación:\n{spec_json}\n\nNombre del módulo TypeScript local: ./{module_name}.js\n\n\
@@ -211,7 +222,9 @@ pub(crate) async fn build_and_test(
             bounded(&previous_failure_context, 12_000)
         );
         eprintln!(
-            "[indicator-agent] specBuilder attempt {attempt}/{MAX_ATTEMPTS}: generating fast-check properties"
+            "[indicator-agent] specBuilder attempt {attempt}/{MAX_ATTEMPTS}: generating fast-check properties (prompt={} characters, reusing_source={})",
+            test_prompt.chars().count(),
+            reused_source
         );
         let tests_phase = phase_for_attempt("specBuilder/tests", attempt);
         let tests = match llm
@@ -222,17 +235,17 @@ pub(crate) async fn build_and_test(
             Err(error) => {
                 last_diagnostics = format!("falló la generación de tests: {error:#}");
                 eprintln!(
-                    "[indicator-agent] specBuilder test generation failed on attempt {attempt}: {error:#}"
+                    "[indicator-agent] specBuilder test generation failed on attempt {attempt}: {error:#}; keeping generated TypeScript for the next attempt"
                 );
                 if attempt < MAX_ATTEMPTS {
                     previous_failure_context = format_failure_context(
                         attempt,
                         "generación de tests",
                         &last_diagnostics,
-                        Some(&source),
+                        None,
                         None,
                     );
-                    log_retry_context(attempt + 1, &previous_failure_context, true, false);
+                    log_retry_context(attempt + 1, &previous_failure_context, false, false);
                     continue;
                 }
                 break;
@@ -297,6 +310,7 @@ pub(crate) async fn build_and_test(
                         last_diagnostics.chars().count()
                     );
                     log_retry_context(attempt + 1, &failure_context, true, true);
+                    cached_source = None;
                     match revise_spec(llm, &spec, &failure_context).await {
                         Ok(revised) => {
                             eprintln!(
@@ -385,27 +399,8 @@ fn validate_generated_files(
     {
         bail!("el único import permitido en el módulo del indicador es zod");
     }
-    let mut imports = 0usize;
-    for line in tests.lines().map(str::trim) {
-        if line.starts_with("import ") {
-            imports += 1;
-            let allowed = [
-                "\"fast-check\"",
-                "'fast-check'",
-                "\"node:test\"",
-                "'node:test'",
-                "\"node:assert/strict\"",
-                "'node:assert/strict'",
-                &format!("\"./{module_name}.js\""),
-                &format!("'./{module_name}.js'"),
-            ];
-            if !allowed.iter().any(|module| line.contains(module)) {
-                bail!("import no permitido en los tests: {line}");
-            }
-        }
-    }
-    if imports < 4
-        || !tests.contains("fast-check")
+    validate_test_imports(tests, module_name)?;
+    if !tests.contains("fast-check")
         || !tests.contains("fc.assert")
         || !tests.contains("fc.property")
         || !tests.contains("assert.throws")
@@ -439,6 +434,64 @@ fn validate_generated_files(
         bail!("el código no cumple el contrato calculate/input/opciones con Zod");
     }
     Ok(())
+}
+
+fn validate_test_imports(tests: &str, module_name: &str) -> Result<()> {
+    if tests.contains("import(") || tests.contains("import (") {
+        bail!("los imports dinámicos no están permitidos en los tests");
+    }
+
+    let allowed_modules = [
+        "fast-check".to_owned(),
+        "node:test".to_owned(),
+        "node:assert/strict".to_owned(),
+        format!("./{module_name}.js"),
+    ];
+    let mut import_count = 0usize;
+    let mut pending_import = None::<String>;
+
+    for line in tests.lines().map(str::trim) {
+        if pending_import.is_none() {
+            if !line.starts_with("import ") {
+                continue;
+            }
+            pending_import = Some(line.to_owned());
+        } else if let Some(statement) = pending_import.as_mut() {
+            statement.push(' ');
+            statement.push_str(line);
+        }
+
+        let statement = pending_import.as_deref().unwrap_or_default();
+        if let Some(module) = import_module_specifier(statement) {
+            if !allowed_modules.iter().any(|allowed| allowed == &module) {
+                bail!("import no permitido en los tests: {statement}");
+            }
+            import_count += 1;
+            pending_import = None;
+        } else if statement.contains(';') {
+            bail!("no se pudo validar el import en los tests: {statement}");
+        }
+    }
+
+    if let Some(statement) = pending_import {
+        bail!("import incompleto en los tests: {statement}");
+    }
+    if import_count < 4 {
+        bail!("los tests deben importar fast-check, node:test, assert y el módulo generado");
+    }
+    Ok(())
+}
+
+fn import_module_specifier(statement: &str) -> Option<String> {
+    let normalized = statement.split_whitespace().collect::<Vec<_>>().join(" ");
+    let from = normalized.rfind(" from ")?;
+    let module = normalized[from + " from ".len()..].trim_start();
+    let quote = module.chars().next()?;
+    if !matches!(quote, '"' | '\'') {
+        return None;
+    }
+    let end = module[1..].find(quote)?;
+    Some(module[1..=end].to_owned())
 }
 
 fn compact_code(code: &str) -> String {
@@ -496,7 +549,13 @@ async fn run_validation(source: &str, tests: &str, module_name: &str) -> Result<
     eprintln!("[indicator-agent] installing fast-check/TypeScript in temporary workspace");
     let install = run_command(
         "npm",
-        &["install", "--ignore-scripts", "--no-audit", "--no-fund"],
+        &[
+            "install",
+            "--ignore-scripts",
+            "--no-audit",
+            "--no-fund",
+            "--prefer-offline",
+        ],
         workspace.path(),
         WORKSPACE_TIMEOUT,
     )
@@ -510,19 +569,7 @@ async fn run_validation(source: &str, tests: &str, module_name: &str) -> Result<
     }
     eprintln!("[indicator-agent] validation dependencies installed");
 
-    eprintln!("[indicator-agent] checking generated TypeScript");
-    let typecheck = run_command("npm", &["run", "typecheck"], workspace.path(), TEST_TIMEOUT)
-        .await
-        .map_err(|error| format!("TypeScript no pudo ejecutarse: {error}"))?;
-    if !typecheck.success {
-        return Err(format!(
-            "falló el chequeo de tipos:\n{}",
-            bounded(&typecheck.output, 8_000)
-        ));
-    }
-    eprintln!("[indicator-agent] TypeScript typecheck passed");
-
-    eprintln!("[indicator-agent] compiling generated property tests");
+    eprintln!("[indicator-agent] type-checking and compiling generated TypeScript in one pass");
     let compile = run_command("npm", &["run", "buildtest"], workspace.path(), TEST_TIMEOUT)
         .await
         .map_err(|error| format!("TypeScript no pudo compilar los tests: {error}"))?;
@@ -904,6 +951,29 @@ export function calculate(input: IndicatorInput, options?: IndicatorOptions): (n
             &spec(),
         )
         .is_ok());
+    }
+
+    #[test]
+    fn accepts_multiline_static_test_imports_but_rejects_unapproved_modules() {
+        let imports = r#"
+import fc from "fast-check";
+import {
+  test,
+} from "node:test";
+import assert from "node:assert/strict";
+import {
+  calculate,
+} from "./simple_average.js";
+"#;
+        assert!(validate_test_imports(imports, "simple_average").is_ok());
+
+        let unapproved = r#"
+import fc from "fast-check";
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { calculate } from "node:fs";
+"#;
+        assert!(validate_test_imports(unapproved, "simple_average").is_err());
     }
 
     #[test]
