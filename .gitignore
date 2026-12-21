@@ -1,5 +1,6 @@
 /target/
 /generated_indicators/
 /sessions/
+/data/knowledge.lancedb/
 example
 open-charts

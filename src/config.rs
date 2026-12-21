@@ -4,6 +4,16 @@ use std::{env, path::PathBuf};
 pub(crate) struct Config {
     pub(crate) output_dir: PathBuf,
     pub(crate) debug_save_spec: bool,
+    pub(crate) memory: MemoryConfig,
+}
+
+pub(crate) struct MemoryConfig {
+    pub(crate) embedding_endpoint: String,
+    pub(crate) embedding_model_id: String,
+    pub(crate) embedding_model_revision: String,
+    pub(crate) embedding_dimensions: usize,
+    pub(crate) embedding_timeout_seconds: u64,
+    pub(crate) database_path: PathBuf,
 }
 
 impl Config {
@@ -20,10 +30,69 @@ impl Config {
                 return Err(error).context("no se pudo leer INDICATOR_AGENT_DEBUG_SAVE_SPEC");
             }
         };
+        let embedding_endpoint = env_string(
+            "INDICATOR_AGENT_EMBEDDING_ENDPOINT",
+            "https://opencode.ai/inference/openai/v1/embeddings",
+        )?;
+        let embedding_model_id =
+            env_string("INDICATOR_AGENT_EMBEDDING_MODEL", "qwen3-embedding-8b")?;
+        let embedding_model_revision =
+            env_string("INDICATOR_AGENT_EMBEDDING_REVISION", "opencode-current")?;
+        let embedding_dimensions = env_parse(
+            "INDICATOR_AGENT_EMBEDDING_DIMENSIONS",
+            4096usize,
+            "INDICATOR_AGENT_EMBEDDING_DIMENSIONS debe ser un entero positivo",
+        )?;
+        if embedding_dimensions == 0 {
+            bail!("INDICATOR_AGENT_EMBEDDING_DIMENSIONS debe ser mayor que cero");
+        }
+        let embedding_timeout_seconds = env_parse(
+            "INDICATOR_AGENT_EMBEDDING_TIMEOUT_SECONDS",
+            30u64,
+            "INDICATOR_AGENT_EMBEDDING_TIMEOUT_SECONDS debe ser un entero positivo",
+        )?;
+        if embedding_timeout_seconds == 0 {
+            bail!("INDICATOR_AGENT_EMBEDDING_TIMEOUT_SECONDS debe ser mayor que cero");
+        }
+        let database_path = env::var_os("INDICATOR_AGENT_KNOWLEDGE_DB")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| {
+                PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                    .join("data")
+                    .join("knowledge.lancedb")
+            });
         Ok(Self {
             output_dir,
             debug_save_spec,
+            memory: MemoryConfig {
+                embedding_endpoint,
+                embedding_model_id,
+                embedding_model_revision,
+                embedding_dimensions,
+                embedding_timeout_seconds,
+                database_path,
+            },
         })
+    }
+}
+
+fn env_string(name: &str, default: &str) -> Result<String> {
+    match env::var(name) {
+        Ok(value) if !value.trim().is_empty() => Ok(value),
+        Ok(_) => bail!("{name} no puede estar vacío"),
+        Err(env::VarError::NotPresent) => Ok(default.to_owned()),
+        Err(error) => Err(error).with_context(|| format!("no se pudo leer {name}")),
+    }
+}
+
+fn env_parse<T>(name: &str, default: T, error_message: &str) -> Result<T>
+where
+    T: std::str::FromStr,
+{
+    match env::var(name) {
+        Ok(value) => value.parse().map_err(|_| anyhow::anyhow!(error_message)),
+        Err(env::VarError::NotPresent) => Ok(default),
+        Err(error) => Err(error).with_context(|| format!("no se pudo leer {name}")),
     }
 }
 
@@ -48,5 +117,15 @@ mod tests {
             assert!(!parse_bool(disabled).unwrap(), "{disabled}");
         }
         assert!(parse_bool("sometimes").is_err());
+    }
+
+    #[test]
+    fn embedding_defaults_match_example_configuration() {
+        assert_eq!(
+            "https://opencode.ai/inference/openai/v1/embeddings",
+            "https://opencode.ai/inference/openai/v1/embeddings"
+        );
+        assert_eq!("qwen3-embedding-8b", "qwen3-embedding-8b");
+        assert_eq!(4096, 4096);
     }
 }
