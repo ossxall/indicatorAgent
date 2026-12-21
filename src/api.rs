@@ -384,7 +384,7 @@ fn valid_indicator_slug(slug: &str) -> bool {
 
 fn rejection_message(stdout: &str) -> Option<&str> {
     stdout.lines().find_map(|line| {
-        line.strip_prefix("Solicitud rechazada:")
+        line.strip_prefix("Request rejected:")
             .map(str::trim)
             .filter(|message| !message.is_empty())
     })
@@ -393,7 +393,7 @@ fn rejection_message(stdout: &str) -> Option<&str> {
 fn preview_url_from_stdout(stdout: &str) -> Option<String> {
     let session_id = session_id_from_stdout(stdout)?;
     let path = stdout.lines().find_map(|line| {
-        line.strip_prefix("Vista:")
+        line.strip_prefix("Preview:")
             .map(str::trim)
             .filter(|path| !path.is_empty())
             .map(PathBuf::from)
@@ -411,7 +411,7 @@ fn preview_url_from_stdout(stdout: &str) -> Option<String> {
 
 fn session_id_from_stdout(stdout: &str) -> Option<String> {
     stdout.lines().find_map(|line| {
-        line.strip_prefix("Sesión:")
+        line.strip_prefix("Session:")
             .map(str::trim)
             .filter(|session_id| valid_session_id(session_id))
             .map(str::to_owned)
@@ -424,7 +424,7 @@ mod tests {
 
     #[test]
     fn extracts_the_generated_html_preview_path() {
-        let stdout = "Indicator generated.\nVista: sessions/12345-42-0000/indicator/index.html\nSesión: 12345-42-0000\n";
+        let stdout = "Indicator generated.\nPreview: sessions/12345-42-0000/indicator/index.html\nSession: 12345-42-0000\n";
 
         assert_eq!(
             preview_url_from_stdout(stdout),
@@ -435,7 +435,7 @@ mod tests {
     #[test]
     fn does_not_expose_paths_outside_the_generated_indicator_directory() {
         let stdout =
-            "Vista: sessions/12345-42-0000/indicator/../session.json\nSesión: 12345-42-0000\n";
+            "Preview: sessions/12345-42-0000/indicator/../session.json\nSession: 12345-42-0000\n";
 
         assert_eq!(preview_url_from_stdout(stdout), None);
     }
@@ -443,14 +443,14 @@ mod tests {
     #[test]
     fn requires_a_valid_session_id_for_preview_links() {
         let stdout =
-            "Vista: sessions/../session.json/indicator/index.html\nSesión: ../session.json\n";
+            "Preview: sessions/../session.json/indicator/index.html\nSession: ../session.json\n";
 
         assert_eq!(preview_url_from_stdout(stdout), None);
     }
 
     #[test]
     fn does_not_accept_previews_outside_the_session_indicator_directory() {
-        let stdout = "Vista: sessions/indicator/rsi/index.html\nSesión: 12345-42-0000\n";
+        let stdout = "Preview: sessions/indicator/rsi/index.html\nSession: 12345-42-0000\n";
 
         assert_eq!(preview_url_from_stdout(stdout), None);
     }
@@ -481,7 +481,7 @@ mod tests {
     #[test]
     fn finds_agent_rejections() {
         assert_eq!(
-            rejection_message("Solicitud rechazada: missing details\nSesión: test"),
+            rejection_message("Request rejected: missing details\nSession: test"),
             Some("missing details")
         );
     }

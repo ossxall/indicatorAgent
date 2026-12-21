@@ -22,28 +22,28 @@ pub(super) struct Connector {
 impl Connector {
     pub(super) fn from_env(endpoint: Option<&str>, model: Option<&str>) -> Result<Self> {
         let api_key = env::var("OPENROUTER_API_KEY")
-            .context("define OPENROUTER_API_KEY para habilitar OpenRouter")?;
+            .context("set OPENROUTER_API_KEY to enable OpenRouter")?;
         if api_key.trim().is_empty() {
-            bail!("OPENROUTER_API_KEY no puede estar vacía");
+            bail!("OPENROUTER_API_KEY must not be empty");
         }
         let client = Client::builder()
             .timeout(Duration::from_secs(120))
             .no_proxy()
             .redirect(reqwest::redirect::Policy::none())
             .build()
-            .context("no se pudo crear el cliente HTTP")?;
+            .context("could not create the HTTP client")?;
         let max_output_tokens = match env::var("INDICATOR_AGENT_OPENROUTER_MAX_OUTPUT_TOKENS") {
             Ok(value) => value.parse::<u32>().context(
-                "INDICATOR_AGENT_OPENROUTER_MAX_OUTPUT_TOKENS debe ser un entero positivo",
+                "INDICATOR_AGENT_OPENROUTER_MAX_OUTPUT_TOKENS must be a positive integer",
             )?,
             Err(env::VarError::NotPresent) => 4096,
             Err(error) => {
                 return Err(error)
-                    .context("no se pudo leer INDICATOR_AGENT_OPENROUTER_MAX_OUTPUT_TOKENS");
+                    .context("could not read INDICATOR_AGENT_OPENROUTER_MAX_OUTPUT_TOKENS");
             }
         };
         if max_output_tokens == 0 {
-            bail!("INDICATOR_AGENT_OPENROUTER_MAX_OUTPUT_TOKENS debe ser mayor que cero");
+            bail!("INDICATOR_AGENT_OPENROUTER_MAX_OUTPUT_TOKENS must be greater than zero");
         }
 
         Ok(Self {

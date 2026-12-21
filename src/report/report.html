@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="es">
+<html lang="en">
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
@@ -90,40 +90,40 @@
         <div>
           <div class="eyebrow">Indicator Agent / Observability</div>
           <h1>Session timeline</h1>
-          <div class="session-id" id="session-id">Cargando sesión guardada…</div>
+          <div class="session-id" id="session-id">Loading saved session…</div>
         </div>
-        <div class="connection">Vista local</div>
+        <div class="connection">Local view</div>
       </header>
 
-      <section class="summary" aria-label="Resumen de la sesión">
-        <div class="metric"><div class="metric-label">Estado</div><div class="metric-value" id="status">Cargando</div></div>
-        <div class="metric"><div class="metric-label">Tiempo transcurrido</div><div class="metric-value" id="elapsed">—</div></div>
-        <div class="metric"><div class="metric-label">Eventos</div><div class="metric-value" id="event-count">0</div></div>
-        <div class="metric"><div class="metric-label">Etapas registradas</div><div class="metric-value" id="stage-count">0</div></div>
+      <section class="summary" aria-label="Session summary">
+        <div class="metric"><div class="metric-label">Status</div><div class="metric-value" id="status">Loading</div></div>
+        <div class="metric"><div class="metric-label">Elapsed time</div><div class="metric-value" id="elapsed">—</div></div>
+        <div class="metric"><div class="metric-label">Events</div><div class="metric-value" id="event-count">0</div></div>
+        <div class="metric"><div class="metric-label">Recorded stages</div><div class="metric-value" id="stage-count">0</div></div>
       </section>
 
       <div class="toolbar">
-        <div class="section-title">Timeline de eventos</div>
-        <div class="toolbar-right"><span id="axis-duration">Escala relativa</span><button class="fit-button" id="session-file-button" type="button">Abrir session.json</button><input id="session-file" type="file" accept=".json,application/json" hidden /><button class="fit-button" id="fit-button" type="button">Ajustar</button></div>
+        <div class="section-title">Event timeline</div>
+        <div class="toolbar-right"><span id="axis-duration">Relative scale</span><button class="fit-button" id="session-file-button" type="button">Open session.json</button><input id="session-file" type="file" accept=".json,application/json" hidden /><button class="fit-button" id="fit-button" type="button">Fit</button></div>
       </div>
 
       <section class="workspace">
         <div class="timeline-card">
           <div class="timeline-scroll" id="timeline-scroll">
             <div class="timeline-inner" id="timeline">
-              <div class="empty">Cargando los eventos guardados de la sesión…</div>
+              <div class="empty">Loading saved session events…</div>
             </div>
           </div>
         </div>
-        <aside class="detail-card" id="detail-card" aria-label="Detalle del evento" hidden>
+        <aside class="detail-card" id="detail-card" aria-label="Event details" hidden>
           <div class="detail-head">
-            <span>Detalle del evento</span>
-            <button class="detail-close" id="detail-close" type="button" aria-label="Cerrar detalle">×</button>
+            <span>Event details</span>
+            <button class="detail-close" id="detail-close" type="button" aria-label="Close details">×</button>
           </div>
-          <div class="detail-body" id="details" aria-live="polite"><div class="detail-placeholder">Selecciona un tramo o marcador para inspeccionar sus datos.</div></div>
+          <div class="detail-body" id="details" aria-live="polite"><div class="detail-placeholder">Select a span or marker to inspect its data.</div></div>
         </aside>
       </section>
-      <div class="footer" id="footer">Este timeline muestra los datos guardados al finalizar la sesión.</div>
+      <div class="footer" id="footer">This timeline shows data saved when the session ended.</div>
     </main>
 
     <script id="session-snapshot" type="application/json"></script>
@@ -228,7 +228,7 @@
         }
 
         function normalizeSession(input) {
-          if (input === null || input === undefined) throw new Error("El archivo JSON está vacío.");
+          if (input === null || input === undefined) throw new Error("The JSON file is empty.");
           const session = input;
           const metadata = isObject(session)
             ? { ...session, ...(isObject(session.session) ? session.session : {}) }
@@ -260,8 +260,8 @@
             return {
               id: index,
               sequence: sequenceKey !== null && Number.isFinite(sequence) ? sequence : index,
-              stage: label(stageValue, "Eventos"),
-              name: label(eventValue, isObject(value) ? "Evento" : label(value, "Evento")),
+              stage: label(stageValue, "Events"),
+              name: label(eventValue, isObject(value) ? "Event" : label(value, "Event")),
               timestamp,
               startMs: explicitStart ?? (timestamp !== null && duration !== null ? timestamp - duration : timestamp),
               endMs: explicitEnd ?? timestamp,
@@ -390,11 +390,11 @@
           detailCard.hidden = false;
           details.replaceChildren();
           const values = [
-            ["Etapa", span.stage],
-            ["Evento", span.event.name],
-            ["Inicio", formatTimestamp(span.startMs)],
-            ["Fin", formatTimestamp(span.endMs)],
-            ["Duración", span.marker ? "Evento puntual" : formatDuration(Math.max(0, span.endMs - span.startMs))]
+            ["Stage", span.stage],
+            ["Event", span.event.name],
+            ["Start", formatTimestamp(span.startMs)],
+            ["End", formatTimestamp(span.endMs)],
+            ["Duration", span.marker ? "Point event" : formatDuration(Math.max(0, span.endMs - span.startMs))]
           ];
           for (const [key, value] of values) {
             const item = html("div", "detail-item");
@@ -418,9 +418,9 @@
               details.append(item);
             }
           };
-          if (span.startEvent) appendFields("Datos de inicio", span.startEvent);
-          if (span.endEvent) appendFields("Datos de fin", span.endEvent);
-          if (!span.startEvent && !span.endEvent) appendFields("Datos del evento", span.event);
+          if (span.startEvent) appendFields("Start event data", span.startEvent);
+          if (span.endEvent) appendFields("End event data", span.endEvent);
+          if (!span.startEvent && !span.endEvent) appendFields("Event data", span.event);
         }
 
         function formatDuration(ms) {
@@ -450,15 +450,15 @@
           document.documentElement.style.setProperty("--tick-width", `${tickWidth}px`);
           document.getElementById("session-id").textContent = state.sessionId
             ? `session ${state.sessionId}`
-            : "Sesión sin identificador";
-          document.getElementById("status").textContent = state.status ?? (state.finishedAt ? "Finalizada" : "Sin estado");
+            : "Session without an ID";
+          document.getElementById("status").textContent = state.status ?? (state.finishedAt ? "Completed" : "No status");
           document.getElementById("elapsed").textContent = formatDuration(elapsedMs);
           document.getElementById("event-count").textContent = String(state.events.length);
           document.getElementById("axis-duration").textContent = `${formatDuration(elapsedMs)} total`;
 
           document.getElementById("stage-count").textContent = String(new Set(spans.map(span => span.stage)).size);
           if (!spans.length) {
-            document.getElementById("timeline").replaceChildren(html("div", "empty", "Esta sesión no contiene eventos."));
+            document.getElementById("timeline").replaceChildren(html("div", "empty", "This session contains no events."));
             return;
           }
 
@@ -471,7 +471,7 @@
           const root = document.createElement("div");
           root.className = "timeline-inner";
           const axis = html("div", "axis-row");
-          axis.append(html("div", "axis-label", "ORIGEN"));
+          axis.append(html("div", "axis-label", "SOURCE"));
           const axisPlot = html("div", "axis-plot");
           for (let i = 0; i <= totalTicks; i++) {
             const tick = html("div", "tick", `${i * tickSeconds}s`);
@@ -519,7 +519,7 @@
           state.selected = null;
           detailCard.hidden = true;
           details.replaceChildren(
-            html("div", "detail-placeholder", "Selecciona un tramo o marcador para inspeccionar sus datos.")
+            html("div", "detail-placeholder", "Select a span or marker to inspect its data.")
           );
           state.session = normalized.session;
           state.events = normalized.events;
@@ -529,8 +529,8 @@
           state.sessionId = normalized.sessionId;
           document.getElementById("footer").textContent =
             sourceName === "session.json"
-              ? "Visualizando los datos JSON de la sesión."
-              : `Visualizando ${sourceName} localmente.`;
+               ? "Viewing the session JSON data."
+               : `Viewing ${sourceName} locally.`;
           render();
         }
 
@@ -563,9 +563,9 @@
             document.getElementById("footer").textContent = error.message;
           }
         } else {
-          document.getElementById("session-id").textContent = "Sin sesión cargada";
-          document.getElementById("status").textContent = "Sin cargar";
-          document.getElementById("timeline").replaceChildren(html("div", "empty", "Selecciona un archivo JSON de sesión para visualizar sus eventos."));
+          document.getElementById("session-id").textContent = "No session loaded";
+          document.getElementById("status").textContent = "Not loaded";
+          document.getElementById("timeline").replaceChildren(html("div", "empty", "Select a session JSON file to view its events."));
         }
       })();
     </script>

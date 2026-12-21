@@ -33,11 +33,11 @@ impl Config {
             .unwrap_or_else(|| "sessions/indicator".into());
         let debug_save_spec = match env::var("INDICATOR_AGENT_DEBUG_SAVE_SPEC") {
             Ok(value) => parse_bool(&value).with_context(
-                || "INDICATOR_AGENT_DEBUG_SAVE_SPEC debe ser true/false, yes/no, on/off o 1/0",
+                || "INDICATOR_AGENT_DEBUG_SAVE_SPEC must be true/false, yes/no, on/off, or 1/0",
             )?,
             Err(env::VarError::NotPresent) => false,
             Err(error) => {
-                return Err(error).context("no se pudo leer INDICATOR_AGENT_DEBUG_SAVE_SPEC");
+                return Err(error).context("could not read INDICATOR_AGENT_DEBUG_SAVE_SPEC");
             }
         };
         let embedding_endpoint = env_string(
@@ -53,21 +53,21 @@ impl Config {
         let embedding_dimensions = env_parse(
             "INDICATOR_AGENT_EMBEDDING_DIMENSIONS",
             DEFAULT_EMBEDDING_DIMENSIONS,
-            "INDICATOR_AGENT_EMBEDDING_DIMENSIONS debe ser un entero positivo",
+            "INDICATOR_AGENT_EMBEDDING_DIMENSIONS must be a positive integer",
         )?;
         if embedding_dimensions == 0 {
-            bail!("INDICATOR_AGENT_EMBEDDING_DIMENSIONS debe ser mayor que cero");
+            bail!("INDICATOR_AGENT_EMBEDDING_DIMENSIONS must be greater than zero");
         }
         if embedding_dimensions > i32::MAX as usize {
-            bail!("INDICATOR_AGENT_EMBEDDING_DIMENSIONS excede el máximo admitido por LanceDB");
+            bail!("INDICATOR_AGENT_EMBEDDING_DIMENSIONS exceeds the maximum supported by LanceDB");
         }
         let embedding_timeout_seconds = env_parse(
             "INDICATOR_AGENT_EMBEDDING_TIMEOUT_SECONDS",
             30u64,
-            "INDICATOR_AGENT_EMBEDDING_TIMEOUT_SECONDS debe ser un entero positivo",
+            "INDICATOR_AGENT_EMBEDDING_TIMEOUT_SECONDS must be a positive integer",
         )?;
         if embedding_timeout_seconds == 0 {
-            bail!("INDICATOR_AGENT_EMBEDDING_TIMEOUT_SECONDS debe ser mayor que cero");
+            bail!("INDICATOR_AGENT_EMBEDDING_TIMEOUT_SECONDS must be greater than zero");
         }
         let database_path = env::var_os("INDICATOR_AGENT_KNOWLEDGE_DB")
             .map(PathBuf::from)
@@ -86,7 +86,7 @@ impl Config {
                 });
         if same_path(&database_path, &implementation_memory_database_path) {
             bail!(
-                "INDICATOR_AGENT_IMPLEMENTATION_MEMORY_DB debe ser diferente de INDICATOR_AGENT_KNOWLEDGE_DB"
+                "INDICATOR_AGENT_IMPLEMENTATION_MEMORY_DB must differ from INDICATOR_AGENT_KNOWLEDGE_DB"
             );
         }
         Ok(Self {
@@ -138,9 +138,9 @@ pub(crate) fn same_path(first: &Path, second: &Path) -> bool {
 fn env_string(name: &str, default: &str) -> Result<String> {
     match env::var(name) {
         Ok(value) if !value.trim().is_empty() => Ok(value),
-        Ok(_) => bail!("{name} no puede estar vacío"),
+        Ok(_) => bail!("{name} must not be empty"),
         Err(env::VarError::NotPresent) => Ok(default.to_owned()),
-        Err(error) => Err(error).with_context(|| format!("no se pudo leer {name}")),
+        Err(error) => Err(error).with_context(|| format!("could not read {name}")),
     }
 }
 
@@ -153,7 +153,7 @@ where
             .parse()
             .map_err(|_| anyhow::anyhow!(error_message.to_owned())),
         Err(env::VarError::NotPresent) => Ok(default),
-        Err(error) => Err(error).with_context(|| format!("no se pudo leer {name}")),
+        Err(error) => Err(error).with_context(|| format!("could not read {name}")),
     }
 }
 
@@ -161,7 +161,7 @@ fn parse_bool(value: &str) -> Result<bool> {
     match value.trim().to_ascii_lowercase().as_str() {
         "true" | "yes" | "on" | "1" => Ok(true),
         "false" | "no" | "off" | "0" => Ok(false),
-        _ => bail!("valor booleano no válido"),
+        _ => bail!("invalid boolean value"),
     }
 }
 

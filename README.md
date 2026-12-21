@@ -1,132 +1,126 @@
 # indicatorAgent
 
-Agente de IA en Rust que convierte una especificación en lenguaje natural en
-un indicador TypeScript, valida sus entradas y parámetros con Zod, lo comprueba
-con pruebas de propiedades de `fast-check` y solo guarda los archivos si todas
-las pruebas pasan.
+Rust AI agent that turns a natural-language specification into a TypeScript
+indicator, validates its inputs and parameters with Zod, checks it with
+`fast-check` property tests, and saves the files only if every test passes.
 
-## Requisitos
+## Requirements
 
 - Rust 1.95 or later (edition 2024)
-- Node.js 22.14 o posterior y npm
-- Credencial del proveedor de chat elegido: OpenCode (`OPENCODE_API_KEY`) u
-  OpenRouter (`OPENROUTER_API_KEY`). OpenCode también es necesario para Qwen
+- Node.js 22.14 or later and npm
+- Credentials for the selected chat provider: OpenCode (`OPENCODE_API_KEY`) or
+  OpenRouter (`OPENROUTER_API_KEY`). OpenCode is also required for Qwen
   embeddings.
 
-## Configuración
+## Configuration
 
 ```sh
 export OPENCODE_API_KEY="..."
-export INDICATOR_AGENT_PROVIDER="opencode" # opencode u openrouter
+export INDICATOR_AGENT_PROVIDER="opencode" # opencode or openrouter
 export INDICATOR_AGENT_MODEL="deepseek-v4.1-flash"
-# Opcionales: endpoint genérico o específico para cada proveedor:
+# Optional: generic or provider-specific endpoints:
 # export INDICATOR_AGENT_ENDPOINT="https://opencode.ai/inference/openai/v1/chat/completions"
 # export INDICATOR_AGENT_OPENROUTER_ENDPOINT="https://openrouter.ai/api/v1/chat/completions"
 # export INDICATOR_AGENT_OPENROUTER_MODEL="deepseek/deepseek-v4.1-flash-1214"
-# Para usar OpenRouter, configura también OPENROUTER_API_KEY y
+# To use OpenRouter, also set OPENROUTER_API_KEY and
 # INDICATOR_AGENT_PROVIDER=openrouter.
 # export INDICATOR_AGENT_OPENROUTER_MAX_OUTPUT_TOKENS=4096
 export INDICATOR_AGENT_OUTPUT_DIR="sessions/indicator"
-# Embeddings opcionales; los valores predeterminados son los de /example:
+# Optional embeddings; the defaults match /example:
 export INDICATOR_AGENT_EMBEDDING_ENDPOINT="https://opencode.ai/inference/openai/v1/embeddings"
 export INDICATOR_AGENT_EMBEDDING_MODEL="qwen3-embedding-8b"
 export INDICATOR_AGENT_EMBEDDING_REVISION="opencode-current"
 export INDICATOR_AGENT_EMBEDDING_DIMENSIONS=4096
-# LanceDB local:
+# Local LanceDB databases:
 export INDICATOR_AGENT_KNOWLEDGE_DB="data/knowledge.lancedb"
 export INDICATOR_AGENT_IMPLEMENTATION_MEMORY_DB="data/implementation_memory.lancedb"
-# Solo para depuración; false por defecto:
+# For debugging only; defaults to false:
 export INDICATOR_AGENT_DEBUG_SAVE_SPEC=false
 ```
 
-`src/connectors/` proporciona la API interna normalizada de chat y embeddings.
-El agente elige OpenCode por defecto (DeepSeek V4.1 Flash) u OpenRouter mediante
-`INDICATOR_AGENT_PROVIDER`; `INDICATOR_AGENT_MODEL` cambia el modelo elegido
-(por ejemplo, `deepseek-v4.1-flash` o `gpt-6-luna` en OpenCode). OpenRouter usa
-por defecto `deepseek/deepseek-v4.1-flash-1214`, como en `/example/`.
-`INDICATOR_AGENT_ENDPOINT` permite reemplazar el endpoint del proveedor activo;
-también existen `INDICATOR_AGENT_OPENCODE_ENDPOINT` y
-`INDICATOR_AGENT_OPENROUTER_ENDPOINT` para configurar cada adaptador por
-separado. Todas las etapas del agente master y sus subagentes usan la misma API
-de chat. Los embeddings se envían a OpenCode con Qwen
-(`qwen3-embedding-8b`) a través de la API de conectores, independientemente del
-proveedor de chat. Las solicitudes incluyen el prompt del usuario y las etapas
-necesarias para generar y reparar el indicador.
-`memory_admin` recorre `src/memory/precharged` al iniciar, calcula SHA-256 por
-archivo TypeScript e indexa en la tabla `knowledge` de LanceDB los archivos
-nuevos o modificados. Los vectores usan `qwen3-embedding-8b` de OpenCode, 4096
-dimensiones y la revisión `opencode-current`, igual que `/example`. Los archivos
-sin cambios no se vuelven a enviar para embeddings; cambios de modelo, revisión
-o formato de fragmentos fuerzan la reindexación correspondiente. Los archivos
-eliminados se retiran del índice después de una sincronización correcta.
-Se admiten los overrides `INDICATOR_AGENT_EMBEDDING_REVISION`,
-`INDICATOR_AGENT_EMBEDDING_DIMENSIONS` y
-`INDICATOR_AGENT_EMBEDDING_TIMEOUT_SECONDS`; los valores predeterminados son los
-indicados arriba y 30 segundos, respectivamente.
+`src/connectors/` provides the normalized internal chat and embeddings API.
+By default, the agent selects OpenCode (DeepSeek V4.1 Flash), or it can use
+OpenRouter through `INDICATOR_AGENT_PROVIDER`. Set `INDICATOR_AGENT_MODEL` to
+choose a model (for example, `deepseek-v4.1-flash` or `gpt-6-luna` on OpenCode).
+OpenRouter defaults to `deepseek/deepseek-v4.1-flash-1214`, as in `/example/`.
+`INDICATOR_AGENT_ENDPOINT` overrides the active provider's endpoint;
+`INDICATOR_AGENT_OPENCODE_ENDPOINT` and
+`INDICATOR_AGENT_OPENROUTER_ENDPOINT` configure each adapter separately. All
+stages of the master agent and its subagents use the same chat API. Embeddings
+are sent to OpenCode with Qwen (`qwen3-embedding-8b`) through the connectors API,
+independently of the chat provider. Requests include the user prompt and the
+stages needed to generate and repair the indicator.
+At startup, `memory_admin` scans `src/memory/precharged`, computes a SHA-256 hash
+for each TypeScript file, and indexes new or modified files in the LanceDB
+`knowledge` table. Vectors use OpenCode's `qwen3-embedding-8b`, 4096 dimensions,
+and revision `opencode-current`, as in `/example`. Unchanged files are not sent
+for embedding again; model, revision, or chunk-format changes trigger the
+corresponding reindexing. Deleted files are removed from the index after a
+successful synchronization. The overrides `INDICATOR_AGENT_EMBEDDING_REVISION`,
+`INDICATOR_AGENT_EMBEDDING_DIMENSIONS` and
+`INDICATOR_AGENT_EMBEDDING_TIMEOUT_SECONDS` are supported; their defaults are
+the values above and 30 seconds, respectively.
 
-La base LanceDB local está en `data/knowledge.lancedb` por defecto; se puede
-cambiar con `INDICATOR_AGENT_KNOWLEDGE_DB`. Tras expandir la especificación,
-`memory_admin` busca fragmentos similares y los pasa a `specBuilder` como
-referencias no confiables. El código curado se envía al endpoint de embeddings
-en la primera indexación y cuando cambia; cada búsqueda envía también la
-especificación del indicador. Si la indexación o búsqueda falla, el agente
-continúa sin ese contexto. `data/knowledge.lancedb/` está excluido de Git.
+The local LanceDB database defaults to `data/knowledge.lancedb`; change it with
+`INDICATOR_AGENT_KNOWLEDGE_DB`. After expanding the specification,
+`memory_admin` searches for similar fragments and passes them to `specBuilder` as
+untrusted references. Curated code is sent to the embeddings endpoint during
+initial indexing and whenever it changes; each search also sends the indicator
+specification. If indexing or search fails, the agent continues without that
+context. `data/knowledge.lancedb/` is excluded from Git.
 
-La memoria de implementaciones exitosas es independiente: usa la base
-`data/implementation_memory.lancedb`, configurable con
-`INDICATOR_AGENT_IMPLEMENTATION_MEMORY_DB`. No comparte base, tablas ni registros
-con `knowledge`. Después de la expansión de la especificación, `memory_admin`
-busca casos anteriores por embedding y contrato. Si el contrato coincide,
-recupera la especificación, el TypeScript y los tests guardados; `specBuilder`
-vuelve a compilar y ejecutar las pruebas antes de reutilizarlos. Si solo hay un
-caso parecido, se entrega como referencia no confiable y se genera/valida código
-para la petición actual. Solo se guarda una nueva experiencia después de superar
-las pruebas y guardar los artefactos. Cada registro contiene la especificación,
-el TypeScript, los tests, hashes y metadatos de validación; no conserva el prompt
-original ni sesiones completas. El JavaScript se vuelve a compilar. Un fallo de
-esta memoria no impide generar el indicador ni afecta a `knowledge`.
+Successful implementation memory is independent: it uses the
+`data/implementation_memory.lancedb` database, configurable with
+`INDICATOR_AGENT_IMPLEMENTATION_MEMORY_DB`. It shares no database, tables, or
+records with `knowledge`. After specification expansion, `memory_admin` searches
+for prior cases by embedding and contract. If the contract matches, it retrieves
+the saved specification, TypeScript, and tests; `specBuilder` recompiles and
+reruns the tests before reusing them. If only a similar case exists, it is
+provided as an untrusted reference and code is generated and validated for the
+current request. A new experience is stored only after the tests pass and the
+artifacts are saved. Each record contains the specification, TypeScript, tests,
+hashes, and validation metadata; it does not retain the original prompt or full
+sessions. JavaScript is recompiled. A failure in this memory does not prevent
+indicator generation or affect `knowledge`.
 
-Las preferencias visuales explícitas se aplican aparte del contrato de cálculo:
-por ejemplo, “color verde” conserva el TypeScript del RSI compatible y cambia el
-color de la vista previa. `data/implementation_memory.lancedb/` también está
-excluido de Git.
-Con `INDICATOR_AGENT_DEBUG_SAVE_SPEC=true`, `master` guarda la especificación
-ampliada como `spec.json` en la carpeta del indicador inmediatamente después de
-generarla. El valor predeterminado es `false`; activarlo no cambia la validación
-ni el guardado del código y los tests. Si ya hay archivos para ese indicador,
-la especificación y los artefactos generados se reemplazan al guardar una nueva
-versión.
+Explicit visual preferences are applied separately from the calculation
+contract: for example, “green color” keeps compatible RSI TypeScript and changes
+the preview color. `data/implementation_memory.lancedb/` is also excluded from
+Git.
+With `INDICATOR_AGENT_DEBUG_SAVE_SPEC=true`, `master` saves the expanded
+specification as `spec.json` in the indicator directory immediately after
+generating it. The default is `false`; enabling it does not change validation or
+the saving of code and tests. If files for that indicator already exist, the
+specification and generated artifacts are replaced when a new version is saved.
 
-El agente informa su progreso por `stderr`: etapas y decisiones de los
-subagentes, tamaños de respuestas, tiempos, validaciones, comandos ejecutados y
-diagnósticos acotados cuando falla una prueba. No imprime la clave de API ni el
-contenido completo de los prompts o respuestas del modelo.
+The agent reports progress to `stderr`: subagent stages and decisions, response
+sizes, timings, validations, executed commands, and bounded diagnostics when a
+test fails. It does not print the API key or the full contents of model prompts
+or responses.
 
-Cada ejecución recibe un `session_id`. Al terminar, guarda todos sus eventos en
-`sessions/<session_id>/session.json` y una copia de `src/report/report.html` como
-`sessions/<session_id>/timeline.html`, tanto si finaliza con éxito como si es
-rechazada o falla. El archivo de sesión incluye el prompt, los outputs generados
-por cada etapa y los diagnósticos completos; no incluye la clave de API. También
-registra el recorrido de `memory_admin`: escaneo, archivos
-actualizados/sin cambios/eliminados, lotes y resultado de embeddings, y búsqueda
-con duración, cantidad y rutas de los fragmentos. No guarda el contenido fuente
-ni los vectores en esos eventos. El directorio y sus archivos se crean con
-permisos privados en sistemas Unix, y `sessions/` está excluido de Git. Los
-eventos se mantienen en memoria y se persisten al final del flujo.
+Each run receives a `session_id`. On completion, all events are saved to
+`sessions/<session_id>/session.json` and a copy of `src/report/report.html` is
+saved as `sessions/<session_id>/timeline.html`, whether the run succeeds, is
+rejected, or fails. The session file includes the prompt, outputs generated at
+each stage, and full diagnostics; it does not include the API key. It also
+records the `memory_admin` process: scanning, changed/unchanged/deleted files,
+batches and embedding results, and searches with duration, count, and fragment
+paths. Source content and vectors are not saved in these events. On Unix, the
+directory and its files are created with private permissions; `sessions/` is
+excluded from Git. Events are kept in memory and persisted at the end of the
+workflow.
 
-Todos los eventos comparten un sobre con `sequence`, `timestamp_unix_ms`,
-`stage` y `event`; los demás campos son atributos JSON abiertos. Para registrar
-atributos nuevos se puede usar `SessionLogger::record_with_fields` sin cambiar
-el esquema del logger ni el reporte. El timeline muestra esos atributos en el
-detalle y no asigna significado especial a nombres concretos de etapas o
-eventos. Los eventos con `elapsed_ms`/`duration_ms` se muestran como tramos; si
-se necesita emparejar inicio y fin, se pueden enviar `span_id` y `phase` con
-los valores `start` y `end`.
+All events share an envelope with `sequence`, `timestamp_unix_ms`, `stage`, and
+`event`; the remaining fields are open JSON attributes. New attributes can be
+recorded with `SessionLogger::record_with_fields` without changing the logger or
+report schema. The timeline displays these attributes in the details panel and
+does not assign special meaning to specific stage or event names. Events with
+`elapsed_ms`/`duration_ms` are displayed as spans; to pair a start and end event,
+provide `span_id` and `phase` with the values `start` and `end`.
 
-No se muestra una interfaz durante la ejecución. Al finalizar, abre
-`sessions/<session_id>/timeline.html` en el navegador para consultar el timeline
-generado con una copia embebida de los datos de `session.json`, sin servidor ni
-selector de archivos.
+No interface is shown while the agent runs. After completion, open
+`sessions/<session_id>/timeline.html` in a browser to view the generated timeline
+with an embedded copy of the `session.json` data, without a server or file picker.
 
 ## UI chat
 
@@ -157,33 +151,32 @@ directly to `sessions/<session_id>/indicator` (without installed dependencies).
 The API serves only preview assets from each session directory; session logs
 remain private. The UI proxies session previews and chart assets to the API.
 
-## Uso
+## Usage
 
 ```sh
-cargo run -- "Crea un RSI con periodo configurable de 14, usando los cierres."
+cargo run -- "Create an RSI with a configurable period of 14 using closing prices."
 ```
 
-También se puede escribir el prompt por entrada estándar:
+You can also enter the prompt through standard input:
 
 ```sh
 cargo run
 ```
 
-El `master` coordina los subagentes `Interpreter`, `specIndicator`,
-`memory_admin` y `specBuilder`, cada uno en su propio directorio bajo
-`src/subagents/`.
-`Interpreter` rechaza peticiones que no solicitan un indicador o que no
-contienen una especificación mínima. `specIndicator` convierte la petición en
-un contrato estructurado que usa una o más series `O`, `H`, `L`, `C`, `V` o
-`T`, define la salida e incluye los esquemas Zod, los tipos TypeScript inferidos
-y exactamente tres propiedades `fc.property(...)` con su código explícito.
-`specBuilder` copia esas propiedades en el test, añade comprobaciones
-deterministas, compila con TypeScript en modo estricto y ejecuta los tests en un
-entorno temporal aislado. Si una propiedad falla, repara su código con el
-diagnóstico y vuelve a ejecutarlo sin cambiar su descripción/invariante; si
-persiste el fallo, continúa con la reparación de la implementación.
-Además, cada indicador debe pasar una prueba con 5.000 barras OHLCV
-deterministas. Puede reparar la especificación/código hasta cinco intentos.
+The `master` coordinates the `Interpreter`, `specIndicator`, `memory_admin`, and
+`specBuilder` subagents, each in its own directory under `src/subagents/`.
+`Interpreter` rejects requests that do not ask for an indicator or lack a
+minimum specification. `specIndicator` converts the request into a structured
+contract that uses one or more `O`, `H`, `L`, `C`, `V`, or `T` series, defines the
+output, and includes Zod schemas, inferred TypeScript types, and exactly three
+`fc.property(...)` properties with explicit code. `specBuilder` copies these
+properties into the test, adds deterministic checks, compiles with TypeScript
+strict mode, and runs the tests in an isolated temporary environment. If a
+property fails, it repairs its code using the diagnostic and reruns it without
+changing its description/invariant; if the failure persists, it proceeds to
+repair the implementation.
+Each indicator must also pass a test with 5,000 deterministic OHLCV bars. The
+specification/code can be repaired for up to five attempts.
 
 Indicators must export `calculate(input)` and return a series of numbers or
 `null` (for example, during the warm-up period). Validated files are saved under
@@ -213,7 +206,7 @@ npm --prefix open-charts run preview:generated
 # Open http://127.0.0.1:5174/generated_indicators/<slug>/index.html
 ```
 
-Para volver a ejecutar los tests desde la carpeta del indicador:
+To rerun the tests from the indicator directory:
 
 ```sh
 npm install --ignore-scripts

@@ -24,10 +24,10 @@ pub(super) struct Connector {
 
 impl Connector {
     pub(super) fn from_env(endpoint: Option<&str>, model: Option<&str>) -> Result<Self> {
-        let api_key = env::var("OPENCODE_API_KEY")
-            .context("define OPENCODE_API_KEY para habilitar OpenCode")?;
+        let api_key =
+            env::var("OPENCODE_API_KEY").context("set OPENCODE_API_KEY to enable OpenCode")?;
         if api_key.trim().is_empty() {
-            bail!("OPENCODE_API_KEY no puede estar vacía");
+            bail!("OPENCODE_API_KEY must not be empty");
         }
 
         Ok(Self {
@@ -76,9 +76,9 @@ struct EmbeddingRequest<'a> {
 impl EmbeddingClient {
     pub(crate) fn from_env(config: &MemoryConfig) -> Result<Self> {
         let api_key = env::var("OPENCODE_API_KEY")
-            .context("define OPENCODE_API_KEY para habilitar embeddings de knowledge")?;
+            .context("set OPENCODE_API_KEY to enable knowledge embeddings")?;
         if api_key.trim().is_empty() {
-            bail!("OPENCODE_API_KEY no puede estar vacía");
+            bail!("OPENCODE_API_KEY must not be empty");
         }
         Self::new(config.clone(), api_key)
     }
@@ -105,7 +105,7 @@ impl EmbeddingClient {
             .no_proxy()
             .redirect(reqwest::redirect::Policy::none())
             .build()
-            .context("no se pudo inicializar el cliente de embeddings de OpenCode")?;
+            .context("could not initialize the OpenCode embeddings client")?;
 
         Ok(Self {
             client,
@@ -134,7 +134,7 @@ impl EmbeddingClient {
                 .iter()
                 .any(|input| input.trim().is_empty() || input.len() > MAX_EMBEDDING_INPUT_BYTES)
         {
-            bail!("entrada de embeddings vacía o fuera de los límites admitidos");
+            bail!("embedding input is empty or exceeds the supported limits");
         }
 
         let mut response = self
@@ -148,33 +148,33 @@ impl EmbeddingClient {
             })
             .send()
             .await
-            .context("el endpoint de embeddings de OpenCode no está disponible")?;
+            .context("the OpenCode embeddings endpoint is unavailable")?;
         let status = response.status();
         if !status.is_success() {
-            bail!("el endpoint de embeddings de OpenCode respondió HTTP {status}");
+            bail!("the OpenCode embeddings endpoint returned HTTP {status}");
         }
         if response
             .content_length()
             .is_some_and(|length| length > MAX_EMBEDDING_RESPONSE_BYTES as u64)
         {
-            bail!("la respuesta de embeddings supera el tamaño permitido");
+            bail!("the embeddings response exceeds the allowed size");
         }
 
         let mut body = Vec::new();
         while let Some(chunk) = response
             .chunk()
             .await
-            .context("no se pudo leer la respuesta de embeddings")?
+            .context("could not read the embeddings response")?
         {
             if body.len().saturating_add(chunk.len()) > MAX_EMBEDDING_RESPONSE_BYTES {
-                bail!("la respuesta de embeddings supera el tamaño permitido");
+                bail!("the embeddings response exceeds the allowed size");
             }
             body.extend_from_slice(&chunk);
         }
         let mut response: EmbeddingResponse =
-            serde_json::from_slice(&body).context("respuesta de embeddings no válida")?;
+            serde_json::from_slice(&body).context("invalid embeddings response")?;
         if response.data.len() != inputs.len() || response.model != self.model {
-            bail!("la respuesta de embeddings no coincide con la petición");
+            bail!("the embeddings response does not match the request");
         }
         response.data.sort_by_key(|item| item.index);
         if response
@@ -183,7 +183,7 @@ impl EmbeddingClient {
             .enumerate()
             .any(|(index, item)| item.index != index)
         {
-            bail!("la respuesta de embeddings contiene índices inválidos");
+            bail!("the embeddings response contains invalid indices");
         }
 
         response
@@ -193,7 +193,7 @@ impl EmbeddingClient {
                 if item.embedding.len() != self.dimensions
                     || item.embedding.iter().any(|value| !value.is_finite())
                 {
-                    bail!("el vector devuelto tiene dimensiones o valores no válidos");
+                    bail!("the returned vector has invalid dimensions or values");
                 }
                 let norm = item
                     .embedding
@@ -202,7 +202,7 @@ impl EmbeddingClient {
                     .sum::<f64>()
                     .sqrt();
                 if !norm.is_finite() || norm <= f64::EPSILON {
-                    bail!("el proveedor devolvió un vector de embedding nulo");
+                    bail!("the provider returned a zero embedding vector");
                 }
                 Ok(item
                     .embedding
@@ -232,5 +232,5 @@ fn build_http_client() -> Result<Client> {
         .no_proxy()
         .redirect(reqwest::redirect::Policy::none())
         .build()
-        .context("no se pudo crear el cliente HTTP")
+        .context("could not create the HTTP client")
 }

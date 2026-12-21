@@ -25,18 +25,18 @@ const TEST_REPAIR_RETRY_REASONING_MAX_TOKENS: u32 = 512;
 pub(crate) fn env_string(name: &str, default: &str) -> Result<String> {
     match env::var(name) {
         Ok(value) if !value.trim().is_empty() => Ok(value),
-        Ok(_) => bail!("{name} no puede estar vacío"),
+        Ok(_) => bail!("{name} must not be empty"),
         Err(env::VarError::NotPresent) => Ok(default.to_owned()),
-        Err(error) => Err(error).with_context(|| format!("no se pudo leer {name}")),
+        Err(error) => Err(error).with_context(|| format!("could not read {name}")),
     }
 }
 
 fn optional_env(name: &str) -> Result<Option<String>> {
     match env::var(name) {
         Ok(value) if !value.trim().is_empty() => Ok(Some(value)),
-        Ok(_) => bail!("{name} no puede estar vacío"),
+        Ok(_) => bail!("{name} must not be empty"),
         Err(env::VarError::NotPresent) => Ok(None),
-        Err(error) => Err(error).with_context(|| format!("no se pudo leer {name}")),
+        Err(error) => Err(error).with_context(|| format!("could not read {name}")),
     }
 }
 
@@ -105,7 +105,7 @@ impl AiClient {
                 model.as_deref(),
             )?),
             _ => bail!(
-                "INDICATOR_AGENT_PROVIDER debe ser opencode u openrouter (recibido: {provider_name})"
+                "INDICATOR_AGENT_PROVIDER must be opencode or openrouter (received: {provider_name})"
             ),
         };
         eprintln!(
@@ -130,7 +130,7 @@ impl AiClient {
             None,
             None,
             Some(format!(
-                "model={}, system_prompt={} caracteres, user_prompt={} caracteres",
+                "model={}, system_prompt={} characters, user_prompt={} characters",
                 self.provider.model(),
                 system.chars().count(),
                 user.chars().count()
@@ -213,7 +213,7 @@ impl AiClient {
                     started.elapsed().as_secs_f64()
                 );
                 anyhow::anyhow!(
-                    "falló la conexión con {provider_name} ({category}): {}",
+                    "connection to {provider_name} failed ({category}): {}",
                     error.without_url()
                 )
             })?;
@@ -224,7 +224,7 @@ impl AiClient {
                 "[indicator-agent] {provider_name} request failed: {phase} (HTTP {status}, {:.1}s, {diagnostic})",
                 started.elapsed().as_secs_f64(),
             );
-            bail!("el proveedor IA respondió con HTTP {status}: {diagnostic}");
+            bail!("the AI provider returned HTTP {status}: {diagnostic}");
         }
         eprintln!(
             "[indicator-agent] {provider_name} response headers received: {phase} (HTTP {status}, content_length={:?})",
@@ -238,7 +238,7 @@ impl AiClient {
                 "[indicator-agent] {provider_name} response rejected: {phase} (declared size exceeds {} bytes)",
                 MAX_RESPONSE_BYTES
             );
-            bail!("la respuesta del proveedor IA supera el tamaño permitido");
+            bail!("the AI provider response exceeds the allowed size");
         }
         let mut bytes = Vec::new();
         loop {
@@ -249,7 +249,7 @@ impl AiClient {
                         "[indicator-agent] {provider_name} response read failed: {phase} ({error}, {:.1}s)",
                         started.elapsed().as_secs_f64()
                     );
-                    return Err(error).context("no se pudo leer la respuesta del proveedor IA");
+                    return Err(error).context("could not read the AI provider response");
                 }
             };
             let Some(chunk) = chunk else { break };
@@ -258,7 +258,7 @@ impl AiClient {
                     "[indicator-agent] {provider_name} response rejected: {phase} (streamed size exceeds {} bytes)",
                     MAX_RESPONSE_BYTES
                 );
-                bail!("la respuesta del proveedor IA supera el tamaño permitido");
+                bail!("the AI provider response exceeds the allowed size");
             }
             bytes.extend_from_slice(&chunk);
         }
@@ -267,7 +267,7 @@ impl AiClient {
             bytes.len()
         );
         let response: Value = match serde_json::from_slice(&bytes)
-            .with_context(|| format!("respuesta de {provider_name} no válida durante {phase}"))
+            .with_context(|| format!("invalid response from {provider_name} during {phase}"))
         {
             Ok(response) => response,
             Err(error) => {
@@ -303,7 +303,7 @@ impl AiClient {
                 describe_usage(&response)
             );
             bail!(
-                "{provider_name} devolvió una respuesta sin contenido de texto durante {phase}: {diagnostic}"
+                "{provider_name} returned a response without text content during {phase}: {diagnostic}"
             );
         };
         if finish_reason == "length" {
@@ -313,7 +313,7 @@ impl AiClient {
                 started.elapsed().as_secs_f64(),
                 describe_usage(&response)
             );
-            bail!("{provider_name} truncó la respuesta durante {phase} (finish_reason=length)");
+            bail!("{provider_name} truncated the response during {phase} (finish_reason=length)");
         }
         eprintln!(
             "[indicator-agent] {provider_name} request completed: {phase} (choices={choices}, finish_reason={finish_reason}, content={} characters, elapsed={:.1}s, usage={})",
@@ -342,7 +342,7 @@ async fn describe_http_error_body(response: &mut reqwest::Response) -> String {
                 }
             }
             Ok(None) => break,
-            Err(_) => return "no se pudo leer el detalle del error".to_owned(),
+            Err(_) => return "could not read error details".to_owned(),
         }
     }
 
@@ -352,11 +352,11 @@ async fn describe_http_error_body(response: &mut reqwest::Response) -> String {
     }
     let body = String::from_utf8_lossy(&bytes);
     let detail = match serde_json::from_slice::<Value>(&bytes) {
-        Ok(body) => format!("{}; cuerpo completo: {body}", describe_http_error(&body)),
-        Err(_) => format!("cuerpo de error no JSON: {body}"),
+        Ok(body) => format!("{}; full body: {body}", describe_http_error(&body)),
+        Err(_) => format!("non-JSON error body: {body}"),
     };
     if truncated {
-        format!("{detail} [cuerpo truncado en {MAX_ERROR_BODY_BYTES} bytes]")
+        format!("{detail} [body truncated at {MAX_ERROR_BODY_BYTES} bytes]")
     } else {
         detail
     }
@@ -571,15 +571,14 @@ fn value_excerpt(value: Option<&Value>) -> String {
 
 fn describe_http_error(body: &Value) -> String {
     let error = body.get("error");
-    let code = error.and_then(|error| error.get("code")).map_or_else(
-        || "desconocido".to_owned(),
-        |value| value_label(Some(value)),
-    );
+    let code = error
+        .and_then(|error| error.get("code"))
+        .map_or_else(|| "unknown".to_owned(), |value| value_label(Some(value)));
     let message = error
         .and_then(|error| error.get("message"))
         .or_else(|| body.get("message"))
         .map_or_else(
-            || "sin mensaje".to_owned(),
+            || "no message".to_owned(),
             |value| match value {
                 Value::String(message) => message.clone(),
                 other => other.to_string(),

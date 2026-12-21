@@ -64,10 +64,11 @@ async fn main() -> Result<()> {
                 session.id()
             );
             return match result {
-                Err(run_error) => Err(run_error.context(format!(
-                    "además, no se pudieron guardar los logs de sesión: {error}"
-                ))),
-                Ok(_) => Err(error).context("no se pudieron guardar los logs de sesión"),
+                Err(run_error) => {
+                    Err(run_error
+                        .context(format!("session logs could not be saved either: {error}")))
+                }
+                Ok(_) => Err(error).context("could not save session logs"),
             };
         }
     }
@@ -93,7 +94,7 @@ async fn run(
                 let mut input = String::new();
                 std::io::stdin()
                     .read_to_string(&mut input)
-                    .context("no se pudo leer el prompt desde stdin")?;
+                    .context("could not read the prompt from stdin")?;
                 input
             }
         }
@@ -104,13 +105,13 @@ async fn run(
         "received",
         None,
         None,
-        Some(format!("{} caracteres", prompt.chars().count())),
+        Some(format!("{} characters", prompt.chars().count())),
         Some(prompt.clone()),
         None,
     );
     if prompt.trim().is_empty() {
         eprintln!("[indicator-agent] request stopped: prompt is empty");
-        anyhow::bail!("Escribe una especificación breve del indicador.");
+        anyhow::bail!("Enter a brief indicator specification.");
     }
     eprintln!(
         "[indicator-agent] prompt received ({} characters)",
@@ -262,8 +263,8 @@ async fn run(
                 "[indicator-agent] request rejected after {:.1}s",
                 started.elapsed().as_secs_f64()
             );
-            println!("Solicitud rechazada: {reason}");
-            println!("Sesión: {}", session.id());
+            println!("Request rejected: {reason}");
+            println!("Session: {}", session.id());
             session.record(
                 "request",
                 "rejected",
@@ -285,13 +286,13 @@ async fn run(
                 "[indicator-agent] request completed successfully in {:.1}s (attempts={attempts})",
                 started.elapsed().as_secs_f64()
             );
-            println!("Indicador generado y probado correctamente.");
-            println!("Código: {}", source_path.display());
-            println!("JS:     {}", javascript_path.display());
-            println!("Tests:  {}", test_path.display());
-            println!("Vista:  {}", index_path.display());
-            println!("Intentos: {attempts}");
-            println!("Sesión: {}", session.id());
+            println!("Indicator generated and tested successfully.");
+            println!("Source:     {}", source_path.display());
+            println!("JavaScript: {}", javascript_path.display());
+            println!("Tests:      {}", test_path.display());
+            println!("Preview:    {}", index_path.display());
+            println!("Attempts: {attempts}");
+            println!("Session: {}", session.id());
             session.record(
                 "request",
                 "completed",
@@ -299,7 +300,7 @@ async fn run(
                 Some(started.elapsed()),
                 Some(format!("attempts={attempts}")),
                 Some(format!(
-                    "Código: {}\nJS: {}\nTests: {}\nVista: {}",
+                    "Source: {}\nJavaScript: {}\nTests: {}\nPreview: {}",
                     source_path.display(),
                     javascript_path.display(),
                     test_path.display(),

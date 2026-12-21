@@ -51,7 +51,7 @@ pub(crate) async fn run(
         "started",
         None,
         None,
-        Some(format!("prompt={} caracteres", user_prompt.chars().count())),
+        Some(format!("prompt={} characters", user_prompt.chars().count())),
         None,
         None,
     );
@@ -221,7 +221,7 @@ async fn prepare_build_context(
                     .take(12_000)
                     .collect::<String>();
                 implementation_context = Some(format!(
-                    "Especificación previa:\n{}\n\nImplementación previa (solo referencia):\n{}",
+                    "Previous specification:\n{}\n\nPrevious implementation (reference only):\n{}",
                     serde_json::to_string(&implementation.spec)?,
                     source_excerpt
                 ));
@@ -407,7 +407,7 @@ async fn build_validate_and_save(
                 started.elapsed().as_secs_f64()
             );
             anyhow::bail!(
-                "No se pudo validar el indicador tras {attempts} intentos. Último error:\n{details}"
+                "Could not validate the indicator after {attempts} attempts. Last error:\n{details}"
             )
         }
     }

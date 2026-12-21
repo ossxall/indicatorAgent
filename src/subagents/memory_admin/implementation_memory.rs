@@ -49,11 +49,11 @@ impl ImplementationMemory {
             &config.database_path,
             &config.implementation_memory_database_path,
         ) {
-            bail!("la base implementation_memory debe ser independiente de knowledge");
+            bail!("the implementation_memory database must be separate from knowledge");
         }
         if let Some(parent) = config.implementation_memory_database_path.parent() {
             fs::create_dir_all(parent)
-                .with_context(|| format!("no se pudo crear el directorio {}", parent.display()))?;
+                .with_context(|| format!("could not create directory {}", parent.display()))?;
         }
         let connection =
             lancedb::connect(&config.implementation_memory_database_path.to_string_lossy())
@@ -61,7 +61,7 @@ impl ImplementationMemory {
                 .await
                 .with_context(|| {
                     format!(
-                        "no se pudo abrir la memoria de implementaciones en {}",
+                        "could not open implementation memory at {}",
                         config.implementation_memory_database_path.display()
                     )
                 })?;
@@ -82,7 +82,7 @@ impl ImplementationMemory {
             .table
             .count_rows(None)
             .await
-            .context("no se pudo consultar implementation_memory")?
+            .context("could not query implementation_memory")?
             == 0
         {
             session.record(
@@ -100,7 +100,7 @@ impl ImplementationMemory {
         let vectors = self.embeddings.embed(&[query_text]).await?;
         let query_vector = vectors
             .first()
-            .context("el proveedor no devolvió el embedding de implementation_memory")?;
+            .context("the provider did not return the implementation_memory embedding")?;
 
         let current_filter = format!(
             "model_id = {} AND model_revision = {} AND pipeline_version = {}",
@@ -187,17 +187,17 @@ impl ImplementationMemory {
         session: &SessionLogger,
     ) -> Result<()> {
         spec_indicator::validate(spec)
-            .context("no se puede memorizar una especificación inválida")?;
+            .context("cannot store an invalid specification in memory")?;
         if source.trim().is_empty()
             || tests.trim().is_empty()
             || source.len() > MAX_RECORD_BYTES
             || tests.len() > MAX_RECORD_BYTES
         {
-            bail!("los artefactos de implementation_memory están vacíos o exceden el límite");
+            bail!("implementation_memory artifacts are empty or exceed the size limit");
         }
 
         let spec_json = serde_json::to_string(spec)
-            .context("no se pudo serializar la especificación exitosa")?;
+            .context("could not serialize the successful specification")?;
         let contract_hash = contract_fingerprint(spec)?;
         let source_hash = format!("{:x}", Sha256::digest(source.as_bytes()));
         let tests_hash = format!("{:x}", Sha256::digest(tests.as_bytes()));
@@ -217,7 +217,7 @@ impl ImplementationMemory {
             .table
             .count_rows(Some(id_filter))
             .await
-            .context("no se pudo comprobar si la implementación ya estaba guardada")?
+            .context("could not check whether the implementation was already stored")?
             > 0
         {
             session.record(
@@ -235,7 +235,7 @@ impl ImplementationMemory {
         let vectors = self.embeddings.embed(&[embedding_input]).await?;
         let vector = vectors
             .first()
-            .context("el proveedor no devolvió el embedding para guardar")?;
+            .context("the provider did not return the embedding for storage")?;
         if vector.len() != self.dimensions {
             bail!(
                 "dimensiones de embedding incompatibles: got {}, expected {}",
@@ -264,7 +264,7 @@ impl ImplementationMemory {
             .add(record)
             .execute()
             .await
-            .context("no se pudo guardar la implementación exitosa")?;
+            .context("could not store the successful implementation")?;
 
         session.record(
             "memory_admin/implementation_memory/store",
@@ -304,10 +304,10 @@ impl ImplementationMemory {
             ]))
             .execute()
             .await
-            .context("falló la búsqueda en implementation_memory")?
+            .context("implementation_memory search failed")?
             .try_collect::<Vec<_>>()
             .await
-            .context("no se pudieron leer los resultados de implementation_memory")?;
+            .context("could not read implementation_memory results")?;
 
         let Some(batch) = batches.first() else {
             return Ok(None);
@@ -326,19 +326,15 @@ impl ImplementationMemory {
             || format!("{:x}", Sha256::digest(source.as_bytes())) != source_hash
             || format!("{:x}", Sha256::digest(tests.as_bytes())) != tests_hash
         {
-            bail!(
-                "el registro recuperado de implementation_memory no pasó la verificación de integridad"
-            );
+            bail!("the retrieved implementation_memory record failed its integrity check");
         }
         let spec: IndicatorSpec = serde_json::from_str(spec_json)
-            .context("la especificación guardada en implementation_memory no es válida")?;
+            .context("the specification stored in implementation_memory is invalid")?;
         spec_indicator::validate(&spec)
-            .context("la especificación recuperada no supera la validación")?;
+            .context("the retrieved specification did not pass validation")?;
         let actual_contract_hash = contract_fingerprint(&spec)?;
         if actual_contract_hash != stored_hash {
-            bail!(
-                "el contrato guardado en implementation_memory no pasó la verificación de integridad"
-            );
+            bail!("the contract stored in implementation_memory failed its integrity check");
         }
         Ok(Some(RetrievedImplementation {
             spec,
@@ -355,19 +351,19 @@ async fn open_or_create_table(connection: &Connection, dimensions: usize) -> Res
         .table_names()
         .execute()
         .await
-        .context("no se pudieron listar las tablas de implementation_memory")?;
+        .context("could not list implementation_memory tables")?;
     if names.iter().any(|name| name == &table_name) {
         return connection
             .open_table(&table_name)
             .execute()
             .await
-            .context("no se pudo abrir la tabla de implementation_memory");
+            .context("could not open the implementation_memory table");
     }
     connection
         .create_empty_table(&table_name, implementation_schema(dimensions))
         .execute()
         .await
-        .context("no se pudo crear la tabla de implementation_memory")
+        .context("could not create the implementation_memory table")
 }
 
 fn implementation_schema(dimensions: usize) -> SchemaRef {
@@ -410,7 +406,7 @@ fn build_record_batch(
     dimensions: usize,
 ) -> Result<RecordBatch> {
     if vector.len() != dimensions {
-        bail!("el vector no coincide con las dimensiones configuradas");
+        bail!("the vector does not match the configured dimensions");
     }
     let vector_values = vec![Some(vector.iter().copied().map(Some).collect::<Vec<_>>())];
     let vector_array = FixedSizeListArray::from_iter_primitive::<Float32Type, _, _>(
@@ -434,7 +430,7 @@ fn build_record_batch(
             Arc::new(vector_array),
         ],
     )
-    .context("no se pudo construir el registro de implementation_memory")
+    .context("could not build the implementation_memory record")
 }
 
 #[derive(Serialize)]
@@ -461,7 +457,7 @@ pub(super) fn contract_fingerprint(spec: &IndicatorSpec) -> Result<String> {
         edge_cases: &spec.edge_cases,
     };
     let serialized =
-        serde_json::to_vec(&contract).context("no se pudo serializar el contrato del indicador")?;
+        serde_json::to_vec(&contract).context("could not serialize the indicator contract")?;
     Ok(format!("{:x}", Sha256::digest(serialized)))
 }
 
@@ -484,7 +480,7 @@ fn bounded_query(spec: &IndicatorSpec) -> String {
         .collect::<Vec<_>>()
         .join("; ");
     let text = format!(
-        "Indicador: {}\nResumen: {}\nEntradas: {}\nParámetros: {}\nAlgoritmo: {}\nCasos límite: {}",
+        "Indicator: {}\nSummary: {}\nInputs: {}\nParameters: {}\nAlgorithm: {}\nEdge cases: {}",
         spec.name,
         spec.summary,
         inputs,
@@ -510,7 +506,7 @@ fn string_column<'a>(batch: &'a RecordBatch, name: &str) -> Result<&'a StringArr
     batch
         .column_by_name(name)
         .and_then(|column| column.as_any().downcast_ref::<StringArray>())
-        .with_context(|| format!("LanceDB devolvió una columna {name} inválida"))
+        .with_context(|| format!("LanceDB returned an invalid {name} column"))
 }
 
 fn sql_string(value: &str) -> String {
@@ -592,7 +588,7 @@ mod tests {
         let exact = memory
             .retrieve(&spec, &session)
             .await?
-            .context("no se recuperó la implementación guardada")?;
+            .context("the stored implementation was not retrieved")?;
         assert!(exact.exact_contract_match);
         assert_eq!(exact.source, source);
         assert_eq!(exact.tests, tests);
@@ -602,7 +598,7 @@ mod tests {
         let similar = memory
             .retrieve(&similar_spec, &session)
             .await?
-            .context("no se recuperó la referencia semánticamente similar")?;
+            .context("the semantically similar reference was not retrieved")?;
         assert!(!similar.exact_contract_match);
 
         server.join().expect("embedding mock server panicked");

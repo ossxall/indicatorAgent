@@ -168,7 +168,7 @@ impl MemoryAdmin {
         session: &SessionLogger,
     ) -> Result<()> {
         let Some(memory) = &self.implementation_memory else {
-            bail!("implementation_memory no está disponible");
+            bail!("implementation_memory is unavailable");
         };
         memory.store_success(spec, source, tests, session).await
     }
@@ -411,7 +411,7 @@ impl MemoryAdmin {
         self.knowledge_table()?
             .delete(stale_model_filter.as_str())
             .await
-            .context("no se pudieron retirar vectores de modelos/revisiones obsoletos")?;
+            .context("could not remove vectors from obsolete models/revisions")?;
         session.record(
             "memory_admin/index/cleanup",
             "completed",
@@ -489,7 +489,7 @@ impl MemoryAdmin {
                 .add(batch)
                 .execute()
                 .await
-                .with_context(|| format!("no se pudo indexar {}", file.source.relative_path))?;
+                .with_context(|| format!("could not index {}", file.source.relative_path))?;
             report.indexed_files += 1;
             report.chunks += file.chunks.len();
             eprintln!(
@@ -604,7 +604,7 @@ impl MemoryAdmin {
             .knowledge_table()?
             .count_rows(None)
             .await
-            .context("no se pudo consultar el número de filas de knowledge")?
+            .context("could not query the number of knowledge rows")?
             == 0
         {
             session.record(
@@ -625,7 +625,7 @@ impl MemoryAdmin {
             .await?;
         let query_vector = query_vectors
             .pop()
-            .context("el proveedor no devolvió el embedding de búsqueda")?;
+            .context("the provider did not return the search embedding")?;
         let filter = format!(
             "model_id = {} AND model_revision = {} AND pipeline_version = {}",
             sql_string(self.embeddings.model_id()),
@@ -654,10 +654,10 @@ impl MemoryAdmin {
         let batches = query
             .execute()
             .await
-            .context("falló la búsqueda vectorial en LanceDB")?
+            .context("LanceDB vector search failed")?
             .try_collect::<Vec<_>>()
             .await
-            .context("no se pudieron leer los resultados de LanceDB")?;
+            .context("could not read LanceDB results")?;
 
         let mut results = Vec::new();
         let mut seen = HashSet::new();
@@ -667,7 +667,7 @@ impl MemoryAdmin {
             let indices = batch
                 .column_by_name("chunk_index")
                 .and_then(|column| column.as_any().downcast_ref::<UInt32Array>())
-                .context("LanceDB devolvió una columna chunk_index inválida")?;
+                .context("LanceDB returned an invalid chunk_index column")?;
             let contents = string_column(&batch, "content")?;
             for row in 0..batch.num_rows() {
                 let source_path = paths.value(row).to_owned();
@@ -724,7 +724,7 @@ impl MemoryAdmin {
             ]))
             .execute()
             .await
-            .context("no se pudieron leer los hashes guardados en LanceDB")?
+            .context("could not read stored hashes from LanceDB")?
             .try_collect::<Vec<_>>()
             .await
             .context("no se pudieron decodificar los hashes de LanceDB")?;
@@ -738,11 +738,11 @@ impl MemoryAdmin {
             let versions = batch
                 .column_by_name("pipeline_version")
                 .and_then(|column| column.as_any().downcast_ref::<UInt32Array>())
-                .context("LanceDB devolvió una columna pipeline_version inválida")?;
+                .context("LanceDB returned an invalid pipeline_version column")?;
             let indices = batch
                 .column_by_name("chunk_index")
                 .and_then(|column| column.as_any().downcast_ref::<UInt32Array>())
-                .context("LanceDB devolvió una columna chunk_index inválida")?;
+                .context("LanceDB returned an invalid chunk_index column")?;
 
             for row in 0..batch.num_rows() {
                 records
@@ -767,10 +767,10 @@ impl MemoryAdmin {
             .select(Select::columns(&["source_path"]))
             .execute()
             .await
-            .context("no se pudieron leer las rutas de knowledge")?
+            .context("could not read knowledge paths")?
             .try_collect::<Vec<_>>()
             .await
-            .context("no se pudieron decodificar las rutas de knowledge")?;
+            .context("could not decode knowledge paths")?;
         let mut paths = HashSet::new();
         for batch in batches {
             for path in string_column(&batch, "source_path")?.iter().flatten() {
@@ -785,14 +785,14 @@ impl MemoryAdmin {
         self.knowledge_table()?
             .delete(predicate.as_str())
             .await
-            .with_context(|| format!("no se pudo retirar del índice {source_path}"))?;
+            .with_context(|| format!("could not remove {source_path} from the index"))?;
         Ok(())
     }
 
     fn knowledge_table(&self) -> Result<&Table> {
         self.table
             .as_ref()
-            .context("la base knowledge no está disponible")
+            .context("the knowledge database is unavailable")
     }
 }
 
@@ -879,14 +879,14 @@ impl MemoryAdmin {
 async fn open_knowledge_database(config: &MemoryConfig) -> Result<Table> {
     if let Some(parent) = config.database_path.parent() {
         fs::create_dir_all(parent)
-            .with_context(|| format!("no se pudo crear el directorio {}", parent.display()))?;
+            .with_context(|| format!("could not create directory {}", parent.display()))?;
     }
     let connection = lancedb::connect(&config.database_path.to_string_lossy())
         .execute()
         .await
         .with_context(|| {
             format!(
-                "no se pudo abrir LanceDB en {}",
+                "could not open LanceDB at {}",
                 config.database_path.display()
             )
         })?;
@@ -898,22 +898,22 @@ async fn open_or_create_table(connection: &Connection, dimensions: usize) -> Res
         .table_names()
         .execute()
         .await
-        .context("no se pudieron listar las tablas de LanceDB")?;
+        .context("could not list LanceDB tables")?;
     if names.iter().any(|name| name == TABLE_NAME) {
         let table = connection
             .open_table(TABLE_NAME)
             .execute()
             .await
-            .context("no se pudo abrir la tabla knowledge de LanceDB")?;
+            .context("could not open the LanceDB knowledge table")?;
         let schema = table
             .schema()
             .await
-            .context("no se pudo leer el esquema de knowledge")?;
+            .context("could not read the knowledge schema")?;
         if vector_dimensions(&schema) != Some(dimensions as i32) {
             connection
                 .drop_table(TABLE_NAME, &[])
                 .await
-                .context("no se pudo recrear knowledge para las nuevas dimensiones")?;
+                .context("could not recreate knowledge for the new dimensions")?;
             return create_knowledge_table(connection, dimensions).await;
         }
         Ok(table)
@@ -927,7 +927,7 @@ async fn create_knowledge_table(connection: &Connection, dimensions: usize) -> R
         .create_empty_table(TABLE_NAME, knowledge_schema(dimensions))
         .execute()
         .await
-        .context("no se pudo crear la tabla knowledge de LanceDB")
+        .context("could not create the LanceDB knowledge table")
 }
 
 fn knowledge_schema(dimensions: usize) -> SchemaRef {
@@ -960,7 +960,7 @@ fn vector_dimensions(schema: &Schema) -> Option<i32> {
 
 fn scan_source_files(root: &Path) -> Result<BTreeMap<String, SourceFile>> {
     if !root.is_dir() {
-        bail!("no existe el directorio curado {}", root.display());
+        bail!("curated directory does not exist: {}", root.display());
     }
     let mut paths = Vec::new();
     collect_typescript_paths(root, &mut paths)?;
@@ -969,21 +969,21 @@ fn scan_source_files(root: &Path) -> Result<BTreeMap<String, SourceFile>> {
     let mut files = BTreeMap::new();
     for path in paths {
         let metadata = fs::metadata(&path)
-            .with_context(|| format!("no se pudieron leer metadatos de {}", path.display()))?;
+            .with_context(|| format!("could not read metadata for {}", path.display()))?;
         if metadata.len() > MAX_SOURCE_FILE_BYTES as u64 {
             bail!(
-                "el archivo curado {} excede {} bytes",
+                "curated file {} exceeds {} bytes",
                 path.display(),
                 MAX_SOURCE_FILE_BYTES
             );
         }
         let bytes = fs::read(&path)
-            .with_context(|| format!("no se pudo leer el archivo curado {}", path.display()))?;
+            .with_context(|| format!("could not read curated file {}", path.display()))?;
         let content = String::from_utf8(bytes.clone())
-            .with_context(|| format!("el archivo curado {} no es UTF-8", path.display()))?;
+            .with_context(|| format!("curated file {} is not UTF-8", path.display()))?;
         let relative_path = path
             .strip_prefix(root)
-            .with_context(|| format!("ruta fuera del directorio curado: {}", path.display()))?
+            .with_context(|| format!("path is outside the curated directory: {}", path.display()))?
             .to_string_lossy()
             .replace('\\', "/");
         let content_hash = format!("{:x}", Sha256::digest(&bytes));
@@ -1001,15 +1001,15 @@ fn scan_source_files(root: &Path) -> Result<BTreeMap<String, SourceFile>> {
 
 fn collect_typescript_paths(directory: &Path, paths: &mut Vec<PathBuf>) -> Result<()> {
     let mut entries = fs::read_dir(directory)
-        .with_context(|| format!("no se pudo recorrer {}", directory.display()))?
+        .with_context(|| format!("could not traverse {}", directory.display()))?
         .collect::<std::io::Result<Vec<_>>>()
-        .with_context(|| format!("no se pudo listar {}", directory.display()))?;
+        .with_context(|| format!("could not list {}", directory.display()))?;
     entries.sort_by_key(|entry| entry.file_name());
 
     for entry in entries {
         let file_type = entry
             .file_type()
-            .with_context(|| format!("no se pudo inspeccionar {}", entry.path().display()))?;
+            .with_context(|| format!("could not inspect {}", entry.path().display()))?;
         if file_type.is_symlink() {
             continue;
         }
@@ -1105,7 +1105,7 @@ fn build_record_batch(
     dimensions: usize,
 ) -> Result<RecordBatch> {
     if chunks.len() != vectors.len() || vectors.iter().any(|vector| vector.len() != dimensions) {
-        bail!("el contenido y los vectores no coinciden");
+        bail!("content and vectors do not match");
     }
 
     let count = chunks.len();
@@ -1140,7 +1140,7 @@ fn build_record_batch(
             Arc::new(vector_array),
         ],
     )
-    .context("no se pudo construir el lote Arrow para LanceDB")
+    .context("could not build the Arrow batch for LanceDB")
 }
 
 fn string_array(values: &[String]) -> StringArray {
@@ -1151,7 +1151,7 @@ fn string_column<'a>(batch: &'a RecordBatch, name: &str) -> Result<&'a StringArr
     batch
         .column_by_name(name)
         .and_then(|column| column.as_any().downcast_ref::<StringArray>())
-        .with_context(|| format!("LanceDB devolvió una columna {name} inválida"))
+        .with_context(|| format!("LanceDB returned an invalid {name} column"))
 }
 
 fn bounded_query(spec: &IndicatorSpec) -> String {
@@ -1173,7 +1173,7 @@ fn bounded_query(spec: &IndicatorSpec) -> String {
         .collect::<Vec<_>>()
         .join("; ");
     let query = format!(
-        "Indicador: {}\nResumen: {}\nEntradas: {}\nParámetros: {}\nAlgoritmo: {}\nCasos límite: {}",
+        "Indicator: {}\nSummary: {}\nInputs: {}\nParameters: {}\nAlgorithm: {}\nEdge cases: {}",
         spec.name,
         spec.summary,
         inputs,
@@ -1263,7 +1263,7 @@ mod tests {
     #[test]
     fn query_is_bounded_and_contains_indicator_specification() {
         let mut spec = test_spec();
-        assert!(bounded_query(&spec).contains("Indicador: RelativeStrengthIndex"));
+        assert!(bounded_query(&spec).contains("Indicator: RelativeStrengthIndex"));
         spec.summary = "á".repeat(MAX_QUERY_BYTES);
         assert!(bounded_query(&spec).len() <= MAX_QUERY_BYTES);
     }
@@ -1333,7 +1333,7 @@ mod tests {
             .await?
             .try_collect::<Vec<_>>()
             .await?;
-        let result = batches.first().context("LanceDB no devolvió resultados")?;
+        let result = batches.first().context("LanceDB returned no results")?;
         assert_eq!(
             string_column(result, "source_path")?.value(0),
             "talib/rsi/index.ts"
