@@ -11,10 +11,12 @@ use serde_json::Value;
 use std::{env, time::Instant};
 
 const MAX_RESPONSE_BYTES: usize = 1_048_576;
+const DEFAULT_MAX_OUTPUT_TOKENS: u32 = 8_192;
+const SPEC_INDICATOR_MAX_OUTPUT_TOKENS: u32 = 12_288;
 const DEFAULT_REASONING_MAX_TOKENS: u32 = 4_096;
 const RETRY_REASONING_MAX_TOKENS: u32 = 1_024;
-const SPEC_INDICATOR_REASONING_MAX_TOKENS: u32 = 2_048;
-const SPEC_INDICATOR_RETRY_REASONING_MAX_TOKENS: u32 = 768;
+const SPEC_INDICATOR_REASONING_MAX_TOKENS: u32 = 8_192;
+const SPEC_INDICATOR_RETRY_REASONING_MAX_TOKENS: u32 = 4_096;
 const CODE_REASONING_MAX_TOKENS: u32 = 3_072;
 const CODE_RETRY_REASONING_MAX_TOKENS: u32 = 1_024;
 const SPEC_REPAIR_REASONING_MAX_TOKENS: u32 = 2_048;
@@ -188,12 +190,13 @@ impl AiClient {
             ChatProvider::OpenCode(_) => reasoning_budget_for_model(model, phase),
             ChatProvider::OpenRouter(_) => None,
         };
+        let max_tokens = max_output_budget(phase);
         let reasoning_max_tokens_label = reasoning_max_tokens.map_or_else(
             || "not sent".to_owned(),
             |max_tokens| max_tokens.to_string(),
         );
         eprintln!(
-            "[indicator-agent] {provider_name} request started: {phase} (model={model}, system_prompt={} characters, user_prompt={} characters, reasoning_max_tokens={reasoning_max_tokens_label})",
+            "[indicator-agent] {provider_name} request started: {phase} (model={model}, system_prompt={} characters, user_prompt={} characters, max_tokens={max_tokens}, reasoning_max_tokens={reasoning_max_tokens_label})",
             system.chars().count(),
             user.chars().count()
         );
@@ -214,7 +217,7 @@ impl AiClient {
             model,
             messages,
             temperature: 0.1,
-            max_tokens: 8192,
+            max_tokens,
             reasoning_max_tokens,
         };
         let mut response = self
@@ -446,6 +449,14 @@ fn reasoning_budget(phase: &str) -> u32 {
     }
 }
 
+fn max_output_budget(phase: &str) -> u32 {
+    if phase.starts_with("specIndicator") {
+        SPEC_INDICATOR_MAX_OUTPUT_TOKENS
+    } else {
+        DEFAULT_MAX_OUTPUT_TOKENS
+    }
+}
+
 fn reasoning_budget_for_model(model: &str, phase: &str) -> Option<u32> {
     if model.starts_with("gpt-") {
         None
@@ -641,8 +652,15 @@ mod tests {
         assert_eq!(reasoning_budget("specBuilder/code/retry"), 1_024);
         assert_eq!(reasoning_budget("specBuilder/spec-repair"), 2_048);
         assert_eq!(reasoning_budget("specBuilder/spec-repair/retry"), 768);
-        assert_eq!(reasoning_budget("specIndicator"), 2_048);
-        assert_eq!(reasoning_budget("specIndicator/retry"), 768);
+        assert_eq!(reasoning_budget("specIndicator"), 8_192);
+        assert_eq!(reasoning_budget("specIndicator/retry"), 4_096);
+    }
+
+    #[test]
+    fn specification_generation_uses_a_larger_output_budget() {
+        assert_eq!(max_output_budget("specIndicator"), 12_288);
+        assert_eq!(max_output_budget("specIndicator/retry"), 12_288);
+        assert_eq!(max_output_budget("specBuilder/code"), 8_192);
     }
 
     #[test]
