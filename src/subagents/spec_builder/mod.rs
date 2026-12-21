@@ -24,8 +24,12 @@ Eres specBuilder/código. Implementa exactamente el contrato y el algoritmo de
 la especificación JSON. Devuelve un solo módulo TypeScript, sin Markdown.
 - Importa únicamente `z` de `zod`; exporta los dos esquemas con las expresiones
   exactas de `zod_schemas.input` y `zod_schemas.options`.
-- Exporta `IndicatorInput` y `IndicatorOptions` como `z.input` de sus esquemas,
-  y `calculate(input: IndicatorInput, options?: IndicatorOptions): (number | null)[]`.
+- Exporta `IndicatorInput` y `IndicatorOptions` con los tipos exactos de
+  `typescript_types.input` y `typescript_types.options`; usa las declaraciones
+  `export type IndicatorInput = ...` y `export type IndicatorOptions = ...`.
+- La función pública debe ser exactamente
+  `calculate(input: IndicatorInput, options?: IndicatorOptions): (number | null)[]`,
+  conforme a `typescript_types.output`.
 - Al inicio de `calculate`, parsea `input` en `parsedInput` y `options ?? {}` en
   `parsedOptions`. Usa solo los valores parseados. No repitas ni debilites Zod.
 - Respeta la fórmula, parámetros, defaults y límites del contrato. Rechaza con
@@ -65,11 +69,12 @@ const REPAIR_SPEC_SYSTEM_PROMPT: &str = r#"
 Eres specBuilder/reparación. Corrige solo los aspectos de la especificación que
 expliquen el diagnóstico; conserva la intención y la fórmula del usuario.
 Devuelve únicamente JSON válido con el esquema original:
-{"name":"PascalCase","summary":"...","inputs":[{"field":"O|H|L|C|V|T","description":"..."}],"parameters":[{"name":"period","type":"integer","description":"...","default":14,"minimum":1,"maximum":10000}],"zod_schemas":{"input":"z.object({ C: z.array(z.number().finite()).readonly() }).strict()","options":"z.object({ period: z.number().finite().int().min(1).max(10000).default(14) }).strict()"},"algorithm":["..."],"output":{"name":"...","type":"(number | null)[]","alignment":"same_length_as_first_input","warmup":"..."},"edge_cases":["..."],"properties_to_test":["..."]}
+{"name":"PascalCase","summary":"...","inputs":[{"field":"O|H|L|C|V|T","description":"..."}],"parameters":[{"name":"period","type":"integer","description":"...","default":14,"minimum":1,"maximum":10000}],"zod_schemas":{"input":"z.object({ C: z.array(z.number().finite()).readonly() }).strict()","options":"z.object({ period: z.number().finite().int().min(1).max(10000).default(14) }).strict()"},"typescript_types":{"input":"z.input<typeof IndicatorInputSchema>","options":"z.input<typeof IndicatorOptionsSchema>","output":"(number | null)[]"},"algorithm":["..."],"output":{"name":"...","type":"(number | null)[]","alignment":"same_length_as_first_input","warmup":"..."},"edge_cases":["..."],"properties_to_test":["..."]}
 Usa entradas admitidas y salida alineada. `zod_schemas` debe coincidir
 exactamente con entradas y parámetros: serie `.readonly()` de números finitos;
 opciones con `.int()` si aplica y `.min`, `.max`, `.default` en ese orden; sin
-parámetros, `z.object({}).strict()`.
+parámetros, `z.object({}).strict()`. `typescript_types` debe conservar sus tres
+expresiones exactas, derivadas de los esquemas Zod y del tipo de salida.
 Incluye exactamente tres propiedades ejecutables: longitud, finitud de resultados
 no nulos y una invariante matemática específica. Respeta dominios seguros y
 tolerancias de IEEE-754; usa null para resultados no calculables o no finitos.
@@ -390,9 +395,18 @@ fn validate_generated_files(
     let compact_source = compact_code(source);
     let compact_input_schema = compact_code(&spec.zod_schemas.input);
     let compact_options_schema = compact_code(&spec.zod_schemas.options);
+    let compact_input_type = compact_code(&spec.typescript_types.input);
+    let compact_options_type = compact_code(&spec.typescript_types.options);
+    let compact_output_type = compact_code(&spec.typescript_types.output);
     if !source.contains("export type IndicatorInput")
         || !source.contains("export function calculate")
-        || !source.contains("(number | null)[]")
+        || !compact_source.contains(&format!("exporttypeIndicatorInput={compact_input_type};"))
+        || !compact_source.contains(&format!(
+            "exporttypeIndicatorOptions={compact_options_type};"
+        ))
+        || !compact_source.contains(&format!(
+            "calculate(input:IndicatorInput,options?:IndicatorOptions):{compact_output_type}"
+        ))
         || !compact_source.contains(&format!(
             "exportconstIndicatorInputSchema={compact_input_schema};"
         ))
@@ -861,6 +875,7 @@ mod tests {
                 input: "z.object({ C: z.array(z.number().finite()).readonly() }).strict()".into(),
                 options: "z.object({ period: z.number().finite().int().min(1).max(100).default(3) }).strict()".into(),
             },
+            typescript_types: crate::subagents::spec_indicator::expected_typescript_types(),
             algorithm: vec!["Compute the rolling average".into()],
             output: OutputSpec {
                 name: "average".into(),

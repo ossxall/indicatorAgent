@@ -58,10 +58,11 @@ El `master` coordina los subagentes `Interpreter`, `specIndicator` y
 contienen una especificación mínima. `specIndicator` convierte la petición en
 un contrato estructurado que usa una o más series `O`, `H`, `L`, `C`, `V` o
 `T`, define la salida, incluye los esquemas Zod de entradas y parámetros, y
-enumera propiedades verificables. `specBuilder` usa esos esquemas en el código
-TypeScript y genera por separado los tests de propiedades; ejecuta ambos en un
-entorno temporal aislado y puede reparar la especificación/código hasta cinco
-intentos.
+enumera propiedades verificables. También declara los tipos TypeScript
+inferidos desde Zod y la firma de salida. `specBuilder` usa esos contratos en el
+código TypeScript y genera por separado los tests de propiedades; compila con
+TypeScript en modo estricto y ejecuta los tests en un entorno temporal aislado.
+Puede reparar la especificación/código hasta cinco intentos.
 
 Los indicadores deben exportar `calculate(input)` y devolver una serie de
 números o `null` (por ejemplo, para el periodo de calentamiento). Los archivos

@@ -16,6 +16,11 @@ ejecutable y preciso para un indicador TypeScript. Devuelve solo JSON válido:
     "input":"z.object({ C: z.array(z.number().finite()).readonly() }).strict()",
     "options":"z.object({ period: z.number().finite().int().min(1).max(10000).default(14) }).strict()"
   },
+  "typescript_types":{
+    "input":"z.input<typeof IndicatorInputSchema>",
+    "options":"z.input<typeof IndicatorOptionsSchema>",
+    "output":"(number | null)[]"
+  },
   "algorithm":["ordered, unambiguous implementation steps"],
   "output":{"name":"...","type":"(number | null)[]","alignment":"same_length_as_first_input","warmup":"null values until enough samples exist"},
   "edge_cases":["..."],
@@ -37,6 +42,10 @@ Reglas:
   `z.object({...}).strict()` y por parámetro
   `z.number().finite()`, `.int()` si es integer, `.min`, `.max`, `.default`,
   en ese orden. Sin parámetros, usa `z.object({}).strict()`.
+- `typescript_types` debe contener exactamente los tipos inferidos por Zod:
+  `input` es `z.input<typeof IndicatorInputSchema>`, `options` es
+  `z.input<typeof IndicatorOptionsSchema>` y `output` es `(number | null)[]`.
+  `specBuilder` verificará el módulo con TypeScript en modo estricto.
 - Especifica el algoritmo en orden y sin ambigüedad: fórmula, índices/ventana,
   calentamiento y alineación. La salida tiene la longitud de la primera entrada;
   vacía produce []; usa null para calentamiento o resultados no calculables.
@@ -64,6 +73,7 @@ pub(crate) struct IndicatorSpec {
     #[serde(default)]
     pub(crate) parameters: Vec<ParameterSpec>,
     pub(crate) zod_schemas: ZodSchemas,
+    pub(crate) typescript_types: TypeScriptTypes,
     pub(crate) algorithm: Vec<String>,
     pub(crate) output: OutputSpec,
     pub(crate) edge_cases: Vec<String>,
@@ -75,6 +85,14 @@ pub(crate) struct IndicatorSpec {
 pub(crate) struct ZodSchemas {
     pub(crate) input: String,
     pub(crate) options: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct TypeScriptTypes {
+    pub(crate) input: String,
+    pub(crate) options: String,
+    pub(crate) output: String,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -251,6 +269,13 @@ pub(crate) fn validate(spec: &IndicatorSpec) -> Result<()> {
     if compact_code(&spec.zod_schemas.options) != compact_code(&expected_schemas.options) {
         bail!("zod_schemas.options debe validar exactamente los parámetros declarados");
     }
+    let expected_types = expected_typescript_types();
+    if compact_code(&spec.typescript_types.input) != compact_code(&expected_types.input)
+        || compact_code(&spec.typescript_types.options) != compact_code(&expected_types.options)
+        || compact_code(&spec.typescript_types.output) != compact_code(&expected_types.output)
+    {
+        bail!("typescript_types debe coincidir con los tipos inferidos por Zod y la salida");
+    }
     Ok(())
 }
 
@@ -280,6 +305,14 @@ pub(crate) fn expected_zod_schemas(spec: &IndicatorSpec) -> ZodSchemas {
     ZodSchemas {
         input: object_schema(&inputs),
         options: object_schema(&parameters),
+    }
+}
+
+pub(crate) fn expected_typescript_types() -> TypeScriptTypes {
+    TypeScriptTypes {
+        input: "z.input<typeof IndicatorInputSchema>".to_owned(),
+        options: "z.input<typeof IndicatorOptionsSchema>".to_owned(),
+        output: "(number | null)[]".to_owned(),
     }
 }
 
@@ -349,6 +382,7 @@ mod tests {
                 input: "z.object({ C: z.array(z.number().finite()).readonly() }).strict()".into(),
                 options: "z.object({ period: z.number().finite().int().min(1).max(100).default(3) }).strict()".into(),
             },
+            typescript_types: expected_typescript_types(),
             algorithm: vec!["Calculate the moving average".into()],
             output: OutputSpec {
                 name: "average".into(),
@@ -378,6 +412,13 @@ mod tests {
     }
 
     #[test]
+    fn rejects_typescript_types_that_do_not_match_zod_inference() {
+        let mut spec = example_spec();
+        spec.typescript_types.input = "Record<string, unknown>".into();
+        assert!(validate(&spec).is_err());
+    }
+
+    #[test]
     fn generates_empty_options_schema_without_parameters() {
         let mut spec = example_spec();
         spec.parameters.clear();
@@ -392,6 +433,8 @@ mod tests {
         assert!(SYSTEM_PROMPT.contains("dominio seguro"));
         assert!(SYSTEM_PROMPT.contains("tolerancia"));
         assert!(SYSTEM_PROMPT.contains("zod_schemas"));
+        assert!(SYSTEM_PROMPT.contains("typescript_types"));
+        assert!(SYSTEM_PROMPT.contains("modo estricto"));
         assert!(SYSTEM_PROMPT.contains("exactamente tres afirmaciones"));
         assert!(SYSTEM_PROMPT.contains("devuelve null para esa muestra"));
     }
