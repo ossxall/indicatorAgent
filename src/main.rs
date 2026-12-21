@@ -161,8 +161,9 @@ async fn run(session: &SessionLogger) -> Result<master::RunOutcome> {
         None,
         None,
         Some(format!(
-            "database={}, embedding_model={}, dimensions={}",
+            "knowledge_database={}, implementation_memory_database={}, embedding_model={}, dimensions={}",
             config.memory.database_path.display(),
+            config.memory.implementation_memory_database_path.display(),
             config.memory.embedding_model_id,
             config.memory.embedding_dimensions
         )),

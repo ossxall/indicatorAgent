@@ -1,5 +1,8 @@
 use anyhow::{Context, Result, bail};
-use std::{env, path::PathBuf};
+use std::{
+    env,
+    path::{Component, Path, PathBuf},
+};
 
 const DEFAULT_EMBEDDING_ENDPOINT: &str = "https://opencode.ai/inference/openai/v1/embeddings";
 const DEFAULT_EMBEDDING_MODEL: &str = "qwen3-embedding-8b";
@@ -20,6 +23,7 @@ pub(crate) struct MemoryConfig {
     pub(crate) embedding_dimensions: usize,
     pub(crate) embedding_timeout_seconds: u64,
     pub(crate) database_path: PathBuf,
+    pub(crate) implementation_memory_database_path: PathBuf,
 }
 
 impl Config {
@@ -72,6 +76,19 @@ impl Config {
                     .join("data")
                     .join("knowledge.lancedb")
             });
+        let implementation_memory_database_path =
+            env::var_os("INDICATOR_AGENT_IMPLEMENTATION_MEMORY_DB")
+                .map(PathBuf::from)
+                .unwrap_or_else(|| {
+                    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                        .join("data")
+                        .join("implementation_memory.lancedb")
+                });
+        if same_path(&database_path, &implementation_memory_database_path) {
+            bail!(
+                "INDICATOR_AGENT_IMPLEMENTATION_MEMORY_DB debe ser diferente de INDICATOR_AGENT_KNOWLEDGE_DB"
+            );
+        }
         Ok(Self {
             output_dir,
             debug_save_spec,
@@ -82,9 +99,40 @@ impl Config {
                 embedding_dimensions,
                 embedding_timeout_seconds,
                 database_path,
+                implementation_memory_database_path,
             },
         })
     }
+}
+
+pub(crate) fn same_path(first: &Path, second: &Path) -> bool {
+    let normalize = |path: &Path| {
+        let absolute = if path.is_absolute() {
+            path.to_owned()
+        } else {
+            env::current_dir().unwrap_or_default().join(path)
+        };
+        let mut normalized = PathBuf::new();
+        for component in absolute.components() {
+            match component {
+                Component::Prefix(prefix) => normalized.push(prefix.as_os_str()),
+                Component::RootDir => normalized.push(component.as_os_str()),
+                Component::CurDir => {}
+                Component::ParentDir => {
+                    normalized.pop();
+                }
+                Component::Normal(part) => normalized.push(part),
+            }
+        }
+        normalized
+    };
+    let first = normalize(first);
+    let second = normalize(second);
+    first == second
+        || matches!(
+            (first.canonicalize(), second.canonicalize()),
+            (Ok(first), Ok(second)) if first == second
+        )
 }
 
 fn env_string(name: &str, default: &str) -> Result<String> {
@@ -141,5 +189,15 @@ mod tests {
         assert_eq!(DEFAULT_EMBEDDING_MODEL, "qwen3-embedding-8b");
         assert_eq!(DEFAULT_EMBEDDING_REVISION, "opencode-current");
         assert_eq!(DEFAULT_EMBEDDING_DIMENSIONS, 4096);
+    }
+
+    #[test]
+    fn detects_database_paths_that_resolve_to_the_same_location() {
+        assert!(same_path(
+            Path::new("/tmp/indicator-agent/../memory.lancedb"),
+            Path::new("/tmp/memory.lancedb")
+        ));
+        let root = std::env::current_dir().unwrap();
+        assert!(same_path(Path::new("."), &root));
     }
 }

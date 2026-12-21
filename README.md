@@ -34,6 +34,7 @@ export INDICATOR_AGENT_EMBEDDING_REVISION="opencode-current"
 export INDICATOR_AGENT_EMBEDDING_DIMENSIONS=4096
 # LanceDB local:
 export INDICATOR_AGENT_KNOWLEDGE_DB="data/knowledge.lancedb"
+export INDICATOR_AGENT_IMPLEMENTATION_MEMORY_DB="data/implementation_memory.lancedb"
 # Solo para depuración; false por defecto:
 export INDICATOR_AGENT_DEBUG_SAVE_SPEC=false
 ```
@@ -70,6 +71,25 @@ referencias no confiables. El código curado se envía al endpoint de embeddings
 en la primera indexación y cuando cambia; cada búsqueda envía también la
 especificación del indicador. Si la indexación o búsqueda falla, el agente
 continúa sin ese contexto. `data/knowledge.lancedb/` está excluido de Git.
+
+La memoria de implementaciones exitosas es independiente: usa la base
+`data/implementation_memory.lancedb`, configurable con
+`INDICATOR_AGENT_IMPLEMENTATION_MEMORY_DB`. No comparte base, tablas ni registros
+con `knowledge`. Después de la expansión de la especificación, `memory_admin`
+busca casos anteriores por embedding y contrato. Si el contrato coincide,
+recupera la especificación, el TypeScript y los tests guardados; `specBuilder`
+vuelve a compilar y ejecutar las pruebas antes de reutilizarlos. Si solo hay un
+caso parecido, se entrega como referencia no confiable y se genera/valida código
+para la petición actual. Solo se guarda una nueva experiencia después de superar
+las pruebas y guardar los artefactos. Cada registro contiene la especificación,
+el TypeScript, los tests, hashes y metadatos de validación; no conserva el prompt
+original ni sesiones completas. El JavaScript se vuelve a compilar. Un fallo de
+esta memoria no impide generar el indicador ni afecta a `knowledge`.
+
+Las preferencias visuales explícitas se aplican aparte del contrato de cálculo:
+por ejemplo, “color verde” conserva el TypeScript del RSI compatible y cambia el
+color de la vista previa. `data/implementation_memory.lancedb/` también está
+excluido de Git.
 Con `INDICATOR_AGENT_DEBUG_SAVE_SPEC=true`, `master` guarda la especificación
 ampliada como `spec.json` en la carpeta del indicador inmediatamente después de
 generarla. El valor predeterminado es `false`; activarlo no cambia la validación

@@ -56,6 +56,7 @@ impl Connector {
     }
 }
 
+#[derive(Clone)]
 pub(crate) struct EmbeddingClient {
     client: Client,
     endpoint: String,

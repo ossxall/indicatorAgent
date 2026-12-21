@@ -1,3 +1,6 @@
+mod implementation_memory;
+
+use self::implementation_memory::{ImplementationMemory, RetrievedImplementation};
 use crate::{
     config::MemoryConfig, connectors::EmbeddingClient, session::SessionLogger,
     subagents::spec_indicator::IndicatorSpec,
@@ -42,11 +45,12 @@ const MAX_RETRIEVED_CONTEXT_CHARS: usize = 18_000;
 const MAX_COSINE_DISTANCE: f32 = 0.65;
 
 pub(crate) struct MemoryAdmin {
-    table: Table,
+    table: Option<Table>,
     embeddings: EmbeddingClient,
     memory_config: MemoryConfig,
     source_root: PathBuf,
     retrieval_enabled: AtomicBool,
+    implementation_memory: Option<ImplementationMemory>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -88,21 +92,39 @@ struct IndexReport {
 impl MemoryAdmin {
     pub(crate) async fn open(config: &MemoryConfig) -> Result<Self> {
         let embeddings = EmbeddingClient::from_env(config)?;
-        if let Some(parent) = config.database_path.parent() {
-            fs::create_dir_all(parent)
-                .with_context(|| format!("no se pudo crear el directorio {}", parent.display()))?;
-        }
         let source_root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(SOURCE_ROOT);
-        let connection = lancedb::connect(&config.database_path.to_string_lossy())
-            .execute()
-            .await
-            .with_context(|| {
-                format!(
-                    "no se pudo abrir LanceDB en {}",
+        let table = match open_knowledge_database(config).await {
+            Ok(table) => {
+                eprintln!(
+                    "[indicator-agent] knowledge opened at {}",
                     config.database_path.display()
-                )
-            })?;
-        let table = open_or_create_table(&connection, config.embedding_dimensions).await?;
+                );
+                Some(table)
+            }
+            Err(error) => {
+                eprintln!(
+                    "[indicator-agent] knowledge unavailable; continuing without curated references: {error:#}"
+                );
+                None
+            }
+        };
+        let implementation_memory = match ImplementationMemory::open(config, embeddings.clone())
+            .await
+        {
+            Ok(memory) => {
+                eprintln!(
+                    "[indicator-agent] implementation_memory opened at {}",
+                    config.implementation_memory_database_path.display()
+                );
+                Some(memory)
+            }
+            Err(error) => {
+                eprintln!(
+                    "[indicator-agent] implementation_memory unavailable; continuing without past implementations: {error:#}"
+                );
+                None
+            }
+        };
 
         Ok(Self {
             table,
@@ -110,7 +132,45 @@ impl MemoryAdmin {
             memory_config: config.clone(),
             source_root,
             retrieval_enabled: AtomicBool::new(true),
+            implementation_memory,
         })
+    }
+
+    /// Retrieves a previously validated implementation without reading or
+    /// writing the separate curated `knowledge` store.
+    pub(crate) async fn retrieve_implementation(
+        &self,
+        spec: &IndicatorSpec,
+        session: &SessionLogger,
+    ) -> Result<Option<RetrievedImplementation>> {
+        let Some(memory) = &self.implementation_memory else {
+            session.record(
+                "memory_admin/implementation_memory/retrieval",
+                "skipped",
+                None,
+                None,
+                Some("reason=implementation_memory_unavailable".to_owned()),
+                None,
+                None,
+            );
+            return Ok(None);
+        };
+        memory.retrieve(spec, session).await
+    }
+
+    /// Promotes artifacts to experience memory. Callers invoke this only after
+    /// validation and output persistence have both succeeded.
+    pub(crate) async fn store_successful_implementation(
+        &self,
+        spec: &IndicatorSpec,
+        source: &str,
+        tests: &str,
+        session: &SessionLogger,
+    ) -> Result<()> {
+        let Some(memory) = &self.implementation_memory else {
+            bail!("implementation_memory no está disponible");
+        };
+        memory.store_success(spec, source, tests, session).await
     }
 
     /// Incrementally synchronizes the curated TypeScript sources into LanceDB.
@@ -119,6 +179,19 @@ impl MemoryAdmin {
     /// from being injected into generation prompts. The next process startup
     /// retries the failed work.
     pub(crate) async fn index_precharged(&self, session: &SessionLogger) -> Result<()> {
+        if self.table.is_none() {
+            self.retrieval_enabled.store(false, Ordering::Release);
+            session.record(
+                "memory_admin/index",
+                "skipped",
+                None,
+                None,
+                Some("reason=knowledge_unavailable".to_owned()),
+                None,
+                None,
+            );
+            return Ok(());
+        }
         let started = Instant::now();
         session.record(
             "memory_admin/index",
@@ -335,7 +408,7 @@ impl MemoryAdmin {
             None,
             None,
         );
-        self.table
+        self.knowledge_table()?
             .delete(stale_model_filter.as_str())
             .await
             .context("no se pudieron retirar vectores de modelos/revisiones obsoletos")?;
@@ -412,7 +485,7 @@ impl MemoryAdmin {
                 file_vectors,
                 self.memory_config.embedding_dimensions,
             )?;
-            self.table
+            self.knowledge_table()?
                 .add(batch)
                 .execute()
                 .await
@@ -528,7 +601,7 @@ impl MemoryAdmin {
             return Ok(Vec::new());
         }
         if self
-            .table
+            .knowledge_table()?
             .count_rows(None)
             .await
             .context("no se pudo consultar el número de filas de knowledge")?
@@ -560,7 +633,7 @@ impl MemoryAdmin {
             PIPELINE_VERSION
         );
         let query = self
-            .table
+            .knowledge_table()?
             .query()
             .nearest_to(query_vector.as_slice())?
             .distance_type(DistanceType::Cosine)
@@ -639,7 +712,7 @@ impl MemoryAdmin {
 
     async fn load_existing_chunks(&self) -> Result<HashMap<String, Vec<StoredChunk>>> {
         let batches = self
-            .table
+            .knowledge_table()?
             .query()
             .select(Select::columns(&[
                 "source_path",
@@ -689,7 +762,7 @@ impl MemoryAdmin {
 
     async fn existing_source_paths(&self) -> Result<HashSet<String>> {
         let batches = self
-            .table
+            .knowledge_table()?
             .query()
             .select(Select::columns(&["source_path"]))
             .execute()
@@ -709,11 +782,17 @@ impl MemoryAdmin {
 
     async fn delete_source(&self, source_path: &str) -> Result<()> {
         let predicate = format!("source_path = {}", sql_string(source_path));
-        self.table
+        self.knowledge_table()?
             .delete(predicate.as_str())
             .await
             .with_context(|| format!("no se pudo retirar del índice {source_path}"))?;
         Ok(())
+    }
+
+    fn knowledge_table(&self) -> Result<&Table> {
+        self.table
+            .as_ref()
+            .context("la base knowledge no está disponible")
     }
 }
 
@@ -795,6 +874,23 @@ impl MemoryAdmin {
         );
         self.embeddings.embed(inputs).await
     }
+}
+
+async fn open_knowledge_database(config: &MemoryConfig) -> Result<Table> {
+    if let Some(parent) = config.database_path.parent() {
+        fs::create_dir_all(parent)
+            .with_context(|| format!("no se pudo crear el directorio {}", parent.display()))?;
+    }
+    let connection = lancedb::connect(&config.database_path.to_string_lossy())
+        .execute()
+        .await
+        .with_context(|| {
+            format!(
+                "no se pudo abrir LanceDB en {}",
+                config.database_path.display()
+            )
+        })?;
+    open_or_create_table(&connection, config.embedding_dimensions).await
 }
 
 async fn open_or_create_table(connection: &Connection, dimensions: usize) -> Result<Table> {
@@ -1271,6 +1367,7 @@ mod tests {
             embedding_dimensions: 4096,
             embedding_timeout_seconds: 5,
             database_path: root.path().join("knowledge.lancedb"),
+            implementation_memory_database_path: root.path().join("implementation_memory.lancedb"),
         };
         let embeddings = EmbeddingClient::new(config.clone(), "test-api-key".to_owned())?;
         let connection = lancedb::connect(&config.database_path.to_string_lossy())
@@ -1278,11 +1375,12 @@ mod tests {
             .await?;
         let table = open_or_create_table(&connection, config.embedding_dimensions).await?;
         let admin = MemoryAdmin {
-            table,
+            table: Some(table),
             embeddings,
             memory_config: config.clone(),
             source_root,
             retrieval_enabled: AtomicBool::new(true),
+            implementation_memory: None,
         };
         let session = SessionLogger::new();
 
@@ -1295,7 +1393,7 @@ mod tests {
         fs::remove_file(admin.source_root.join("ema.ts"))?;
         let changed_sync = admin.index_precharged(&session).await;
         let retrieval = admin.retrieve_for_spec(&test_spec(), &session).await;
-        let row_count = admin.table.count_rows(None).await?;
+        let row_count = admin.table.as_ref().unwrap().count_rows(None).await?;
         server.join().expect("embedding mock server panicked");
 
         first_sync?;
