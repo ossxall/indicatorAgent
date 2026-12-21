@@ -9,7 +9,7 @@ use crate::{
         visual_builder,
     },
 };
-use anyhow::Result;
+use anyhow::{Context, Result};
 use std::{path::Path, path::PathBuf, time::Instant};
 
 pub(crate) enum RunOutcome {
@@ -327,11 +327,16 @@ async fn build_validate_and_save(
             eprintln!(
                 "[indicator-agent] specBuilder passed after {attempts} attempt(s); dispatching to visualBuilder"
             );
-            let index_html =
+            let visual_output =
                 visual_builder::build_index_html(llm, &validated_spec, user_prompt, session).await;
+            let visualization_json = format!(
+                "{}\n",
+                serde_json::to_string_pretty(&visual_output.instructions)
+                    .context("could not serialize visualization instructions")?
+            );
             eprintln!(
                 "[indicator-agent] visualBuilder created index.html ({} characters); saving artifacts",
-                index_html.chars().count()
+                visual_output.index_html.chars().count()
             );
 
             // 5. Persist validated artifacts, then promote them to experience
@@ -344,7 +349,8 @@ async fn build_validate_and_save(
                     &javascript,
                     &tests,
                     &package_json,
-                    &index_html,
+                    &visual_output.index_html,
+                    &visualization_json,
                 )?
             } else {
                 spec_builder::save_artifacts(
@@ -354,7 +360,8 @@ async fn build_validate_and_save(
                     &javascript,
                     &tests,
                     &package_json,
-                    &index_html,
+                    &visual_output.index_html,
+                    &visualization_json,
                 )?
             };
 
@@ -378,10 +385,11 @@ async fn build_validate_and_save(
             }
 
             eprintln!(
-                "[indicator-agent] indicator artifacts saved and validated (code={}, tests={}, preview={}, total_elapsed={:.1}s)",
+                "[indicator-agent] indicator artifacts saved and validated (code={}, tests={}, preview={}, visualization={}, total_elapsed={:.1}s)",
                 paths.source.display(),
                 paths.tests.display(),
                 paths.index.display(),
+                paths.visualization_instructions.display(),
                 started.elapsed().as_secs_f64()
             );
             Ok(RunOutcome::Created {

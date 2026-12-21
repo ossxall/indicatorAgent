@@ -113,6 +113,7 @@ pub(crate) struct ArtifactPaths {
     pub(crate) javascript: PathBuf,
     pub(crate) tests: PathBuf,
     pub(crate) index: PathBuf,
+    pub(crate) visualization_instructions: PathBuf,
 }
 
 pub(crate) fn save_expanded_spec_if_enabled(
@@ -1260,6 +1261,7 @@ pub(crate) fn save_artifacts(
     tests: &str,
     package_json: &str,
     index_html: &str,
+    visualization_json: &str,
 ) -> Result<ArtifactPaths> {
     let name = slugify(indicator_name);
     let indicator_dir = output_dir.join(&name);
@@ -1271,6 +1273,7 @@ pub(crate) fn save_artifacts(
         tests,
         package_json,
         index_html,
+        visualization_json,
     )
 }
 
@@ -1282,6 +1285,7 @@ pub(crate) fn save_artifacts_directly(
     tests: &str,
     package_json: &str,
     index_html: &str,
+    visualization_json: &str,
 ) -> Result<ArtifactPaths> {
     let name = slugify(indicator_name);
     save_artifacts_in_directory(
@@ -1292,6 +1296,7 @@ pub(crate) fn save_artifacts_directly(
         tests,
         package_json,
         index_html,
+        visualization_json,
     )
 }
 
@@ -1303,6 +1308,7 @@ fn save_artifacts_in_directory(
     tests: &str,
     package_json: &str,
     index_html: &str,
+    visualization_json: &str,
 ) -> Result<ArtifactPaths> {
     fs::create_dir_all(indicator_dir)
         .with_context(|| format!("no se pudo crear {}", indicator_dir.display()))?;
@@ -1313,6 +1319,7 @@ fn save_artifacts_in_directory(
         ("package.json".to_owned(), package_json),
         ("tsconfig.json".to_owned(), &tsconfig_json()),
         ("index.html".to_owned(), index_html),
+        ("visualization.json".to_owned(), visualization_json),
     ];
     let targets = artifacts
         .iter()
@@ -1345,6 +1352,7 @@ fn save_artifacts_in_directory(
         tests: targets[2].clone(),
         javascript: targets[1].clone(),
         index: targets[5].clone(),
+        visualization_instructions: targets[6].clone(),
     })
 }
 
@@ -1716,12 +1724,14 @@ import { calculate } from "node:fs";
             "test source",
             &package_json(),
             "<html>preview</html>",
+            "{}",
         )
         .unwrap();
         assert!(paths.source.is_file());
         assert!(paths.javascript.is_file());
         assert!(paths.tests.is_file());
         assert!(paths.index.is_file());
+        assert!(paths.visualization_instructions.is_file());
         assert!(
             output
                 .path()
@@ -1738,6 +1748,7 @@ import { calculate } from "node:fs";
             "replacement tests",
             "replacement package",
             "<html>replacement preview</html>",
+            "{\"version\":1}",
         )
         .unwrap();
         assert_eq!(
@@ -1757,6 +1768,10 @@ import { calculate } from "node:fs";
             "<html>replacement preview</html>"
         );
         assert_eq!(
+            fs::read_to_string(replacement.visualization_instructions).unwrap(),
+            "{\"version\":1}"
+        );
+        assert_eq!(
             fs::read_to_string(output.path().join("simple_average").join("package.json")).unwrap(),
             "replacement package"
         );
@@ -1769,6 +1784,7 @@ import { calculate } from "node:fs";
                 "tests",
                 &package_json(),
                 "<html>preview</html>",
+                "{}",
             )
             .is_ok()
         );
@@ -1785,10 +1801,15 @@ import { calculate } from "node:fs";
             "test source",
             &package_json(),
             "<html>preview</html>",
+            "{}",
         )
         .unwrap();
 
         assert_eq!(paths.index, session_indicator_dir.path().join("index.html"));
+        assert_eq!(
+            paths.visualization_instructions,
+            session_indicator_dir.path().join("visualization.json")
+        );
         assert!(
             session_indicator_dir
                 .path()

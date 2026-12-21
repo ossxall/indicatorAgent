@@ -9,6 +9,7 @@ use axum::{
     routing::{get, post},
 };
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use std::{
     path::{Path, PathBuf},
     process::Stdio,
@@ -43,6 +44,7 @@ struct GenerateRequest {
 struct GenerateResponse {
     message: String,
     preview_url: Option<String>,
+    visualization_instructions: Option<Value>,
 }
 
 pub(crate) async fn serve() -> Result<()> {
@@ -66,6 +68,7 @@ pub(crate) async fn serve() -> Result<()> {
     let app = Router::new()
         .route("/api/health", get(|| async { StatusCode::NO_CONTENT }))
         .route("/api/chat", post(generate_indicator))
+        .route("/api/runtime/zod/{*asset_path}", get(runtime_zod_asset))
         .route(
             "/sessions/{session_id}/indicator",
             get(session_preview_index),
@@ -90,6 +93,7 @@ pub(crate) async fn serve() -> Result<()> {
 }
 
 async fn generate_indicator(
+    State(state): State<ApiState>,
     Json(request): Json<GenerateRequest>,
 ) -> Result<Json<GenerateResponse>, (StatusCode, Json<GenerateResponse>)> {
     let prompt = request.prompt.trim();
@@ -206,9 +210,17 @@ async fn generate_indicator(
         return Ok(Json(GenerateResponse {
             message: reason.to_owned(),
             preview_url: None,
+            visualization_instructions: None,
         }));
     }
 
+    let session_id = session_id_from_stdout(&stdout).ok_or_else(|| {
+        eprintln!("[indicator-agent] successful UI generation did not report a valid session id");
+        api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "The indicator was generated, but its session could not be located.",
+        )
+    })?;
     let preview_url = preview_url_from_stdout(&stdout).ok_or_else(|| {
         eprintln!("[indicator-agent] successful UI generation did not report a valid preview path");
         api_error(
@@ -216,11 +228,23 @@ async fn generate_indicator(
             "The indicator was generated, but its preview could not be located.",
         )
     })?;
+    let instructions_path = state
+        .sessions_dir
+        .join(&session_id)
+        .join("indicator/visualization.json");
+    let visualization_instructions = match tokio::fs::read(instructions_path).await {
+        Ok(contents) => serde_json::from_slice(&contents).ok(),
+        Err(error) => {
+            eprintln!("[indicator-agent] visualization instructions were not available: {error}");
+            None
+        }
+    };
 
     eprintln!("[indicator-agent] UI request completed successfully");
     Ok(Json(GenerateResponse {
         message: "Indicator generated and validated.".to_owned(),
         preview_url: Some(preview_url),
+        visualization_instructions,
     }))
 }
 
@@ -230,8 +254,27 @@ fn api_error(status: StatusCode, message: &str) -> (StatusCode, Json<GenerateRes
         Json(GenerateResponse {
             message: message.to_owned(),
             preview_url: None,
+            visualization_instructions: None,
         }),
     )
+}
+
+async fn runtime_zod_asset(
+    State(state): State<ApiState>,
+    AxumPath(asset_path): AxumPath<String>,
+) -> Result<Response, StatusCode> {
+    if !valid_zod_module_path(&asset_path) {
+        return Err(StatusCode::NOT_FOUND);
+    }
+
+    let contents = tokio::fs::read(state.zod_dir.join(&asset_path))
+        .await
+        .map_err(|_| StatusCode::NOT_FOUND)?;
+    Ok((
+        [(header::CONTENT_TYPE, "text/javascript; charset=utf-8")],
+        Body::from(contents),
+    )
+        .into_response())
 }
 
 async fn session_preview_index(
@@ -316,6 +359,22 @@ fn valid_preview_asset_path(asset_path: &str) -> bool {
         })
 }
 
+fn valid_zod_module_path(asset_path: &str) -> bool {
+    matches!(
+        Path::new(asset_path)
+            .extension()
+            .and_then(|extension| extension.to_str()),
+        Some("js" | "mjs")
+    ) && asset_path.split('/').all(|component| {
+        !component.is_empty()
+            && component != "."
+            && component != ".."
+            && component
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || b"._-".contains(&byte))
+    })
+}
+
 fn valid_indicator_slug(slug: &str) -> bool {
     !slug.is_empty()
         && slug
@@ -332,11 +391,7 @@ fn rejection_message(stdout: &str) -> Option<&str> {
 }
 
 fn preview_url_from_stdout(stdout: &str) -> Option<String> {
-    let session_id = stdout.lines().find_map(|line| {
-        line.strip_prefix("Sesión:")
-            .map(str::trim)
-            .filter(|session_id| valid_session_id(session_id))
-    })?;
+    let session_id = session_id_from_stdout(stdout)?;
     let path = stdout.lines().find_map(|line| {
         line.strip_prefix("Vista:")
             .map(str::trim)
@@ -344,7 +399,7 @@ fn preview_url_from_stdout(stdout: &str) -> Option<String> {
             .map(PathBuf::from)
     })?;
     let expected_path = PathBuf::from("sessions")
-        .join(session_id)
+        .join(&session_id)
         .join("indicator")
         .join("index.html");
     if path != expected_path {
@@ -352,6 +407,15 @@ fn preview_url_from_stdout(stdout: &str) -> Option<String> {
     }
 
     Some(format!("/sessions/{session_id}/indicator"))
+}
+
+fn session_id_from_stdout(stdout: &str) -> Option<String> {
+    stdout.lines().find_map(|line| {
+        line.strip_prefix("Sesión:")
+            .map(str::trim)
+            .filter(|session_id| valid_session_id(session_id))
+            .map(str::to_owned)
+    })
 }
 
 #[cfg(test)]
@@ -402,6 +466,16 @@ mod tests {
         assert!(!valid_preview_asset_path(
             "node_modules/zod/../../session.json"
         ));
+    }
+
+    #[test]
+    fn zod_runtime_assets_are_limited_to_javascript_modules() {
+        assert!(valid_zod_module_path("index.js"));
+        assert!(valid_zod_module_path("v3/external.js"));
+        assert!(valid_zod_module_path("v4/core/index.mjs"));
+        assert!(!valid_zod_module_path("../session.json"));
+        assert!(!valid_zod_module_path("v3/../../session.json"));
+        assert!(!valid_zod_module_path("package.json"));
     }
 
     #[test]

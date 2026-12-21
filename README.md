@@ -195,6 +195,14 @@ configures a scalar-series visualization with `open-charts`, using aligned
 synthetic OHLCV data and an independent panel/scale for indicators with
 different ranges. The current `specBuilder` output is `(number | null)[]`.
 
+For chat requests, `visualBuilder` also writes a versioned
+`visualization.json` contract containing the validated indicator metadata,
+module name, visual style, and `open-charts` panel/sample instructions. The chat
+API returns this contract to `/ui`, which calculates the generated indicator
+module and renders it with `open-charts` directly in the conversation. The
+existing generated HTML preview remains available as a separate link and as a
+fallback for older saved chats.
+
 To view the generated page, install the `open-charts` dependencies once and
 start its local server:
 

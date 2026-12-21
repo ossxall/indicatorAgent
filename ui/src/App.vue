@@ -1,5 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, ref, watch } from 'vue'
+import IndicatorChart from '@/components/IndicatorChart.vue'
+import type { VisualizationInstructions } from '@/types/visualization'
 
 type MessageRole = 'user' | 'assistant'
 
@@ -8,6 +10,7 @@ interface ChatMessage {
   role: MessageRole
   parts: Array<{ type: 'text'; id: string; text: string }>
   previewUrl?: string
+  visualizationInstructions?: VisualizationInstructions
 }
 
 interface SavedChat {
@@ -20,6 +23,7 @@ interface SavedChat {
 interface GenerateResponse {
   message: string
   previewUrl?: string | null
+  visualizationInstructions?: VisualizationInstructions | null
 }
 
 const CHAT_STORAGE_KEY = 'indicator-agent-chats-v1'
@@ -76,7 +80,47 @@ function isChatMessage(value: unknown): value is ChatMessage {
         typeof (part as ChatMessage['parts'][number]).id === 'string' &&
         typeof (part as ChatMessage['parts'][number]).text === 'string',
     ) &&
-    (message.previewUrl === undefined || typeof message.previewUrl === 'string')
+    (message.previewUrl === undefined || typeof message.previewUrl === 'string') &&
+    (message.visualizationInstructions === undefined ||
+      isVisualizationInstructions(message.visualizationInstructions))
+  )
+}
+
+function isVisualizationInstructions(value: unknown): value is VisualizationInstructions {
+  if (!value || typeof value !== 'object') return false
+  const instructions = value as Partial<VisualizationInstructions>
+  const visual = instructions.visual
+  const chart = instructions.chart
+  return (
+    instructions.schemaVersion === 1 &&
+    typeof instructions.indicatorModule === 'string' &&
+    typeof instructions.name === 'string' &&
+    typeof instructions.summary === 'string' &&
+    Array.isArray(instructions.inputs) &&
+    instructions.inputs.every((input) => typeof input === 'string') &&
+    Array.isArray(instructions.parameters) &&
+    instructions.parameters.every(
+      (parameter) =>
+        parameter &&
+        typeof parameter.name === 'string' &&
+        typeof parameter.default === 'number' &&
+        Number.isFinite(parameter.default),
+    ) &&
+    typeof instructions.outputName === 'string' &&
+    !!visual &&
+    ['line', 'step', 'dots', 'bars', 'area'].includes(visual.kind) &&
+    typeof visual.color === 'string' &&
+    /^#[0-9a-f]{6}$/i.test(visual.color) &&
+    typeof visual.lineWidth === 'number' &&
+    Number.isFinite(visual.lineWidth) &&
+    !!chart &&
+    chart.library === 'open-charts' &&
+    chart.seriesType === 'indicator' &&
+    chart.panel === 'independent' &&
+    Number.isInteger(chart.minimumSamples) &&
+    Number.isInteger(chart.maximumSamples) &&
+    Number.isInteger(chart.startTimeUnixSeconds) &&
+    Number.isInteger(chart.intervalSeconds)
   )
 }
 
@@ -141,12 +185,19 @@ function persistSavedChats() {
   }
 }
 
-function updateChatMessage(chatId: string, messageId: number, text: string, previewUrl?: string) {
+function updateChatMessage(
+  chatId: string,
+  messageId: number,
+  text: string,
+  previewUrl?: string,
+  visualizationInstructions?: VisualizationInstructions,
+) {
   if (activeChatId.value === chatId) {
     const message = messages.value.find((chatMessage) => chatMessage.id === messageId)
     if (message) {
       message.parts[0]!.text = text
       message.previewUrl = previewUrl
+      message.visualizationInstructions = visualizationInstructions
       return
     }
   }
@@ -157,6 +208,7 @@ function updateChatMessage(chatId: string, messageId: number, text: string, prev
 
   message.parts[0]!.text = text
   message.previewUrl = previewUrl
+  message.visualizationInstructions = visualizationInstructions
   chat.updatedAt = Date.now()
   savedChats.value.sort((left, right) => right.updatedAt - left.updatedAt)
   persistSavedChats()
@@ -221,7 +273,13 @@ async function submitPrompt() {
       throw new Error(result.message || 'The indicator request failed.')
     }
 
-    updateChatMessage(responseChatId!, responseMessageId, result.message, result.previewUrl ?? undefined)
+    updateChatMessage(
+      responseChatId!,
+      responseMessageId,
+      result.message,
+      result.previewUrl ?? undefined,
+      result.visualizationInstructions ?? undefined,
+    )
   } catch (error) {
     updateChatMessage(
       responseChatId!,
@@ -372,7 +430,30 @@ function startNewChat() {
                 }"
               />
               <div
-                v-if="message.previewUrl"
+                v-if="message.previewUrl && message.visualizationInstructions"
+                class="ml-12 mt-3"
+              >
+                <div class="mb-2 flex items-center justify-between">
+                  <span class="flex items-center gap-2 text-xs font-semibold text-[#cbd5e1]">
+                    <UIcon name="i-lucide-chart-no-axes-combined" class="size-4 text-[#7dd3fc]" />
+                    Indicator preview
+                  </span>
+                  <a
+                    :href="message.previewUrl"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    class="text-xs font-medium text-[#93c5fd] hover:text-white"
+                  >
+                    Open separately
+                  </a>
+                </div>
+                <IndicatorChart
+                  :instructions="message.visualizationInstructions"
+                  :preview-url="message.previewUrl"
+                />
+              </div>
+              <div
+                v-else-if="message.previewUrl"
                 class="ml-12 mt-3 overflow-hidden rounded-2xl border border-[#252d40] bg-[#0b0f14] shadow-[0_12px_36px_rgba(0,0,0,0.28)]"
               >
                 <div class="flex items-center justify-between border-b border-[#252d40] px-4 py-3">
