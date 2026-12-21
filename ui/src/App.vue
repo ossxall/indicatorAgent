@@ -41,6 +41,8 @@ const activeChatId = ref<string | undefined>()
 const messageList = ref<HTMLElement | null>(null)
 const isSending = ref(false)
 const persistenceError = ref('')
+const copiedMessageId = ref<number | null>(null)
+const copyFailedMessageId = ref<number | null>(null)
 let nextMessageId = 0
 
 const chatSelectItems = computed(() =>
@@ -50,6 +52,34 @@ const chatSelectItems = computed(() =>
     value: chat.id,
   })),
 )
+
+function messageActions(message: ChatMessage) {
+  const copied = copiedMessageId.value === message.id
+  const failed = copyFailedMessageId.value === message.id
+
+  return [
+    {
+      label: copied ? 'Copied' : failed ? 'Copy failed' : 'Copy message',
+      icon: copied ? 'i-lucide-check' : failed ? 'i-lucide-circle-alert' : 'i-lucide-copy',
+      onClick: () => {
+        void copyMessage(message)
+      },
+    },
+  ]
+}
+
+async function copyMessage(message: ChatMessage) {
+  const text = message.parts.map((part) => part.text).join('\n')
+
+  try {
+    await navigator.clipboard.writeText(text)
+    copiedMessageId.value = message.id
+    copyFailedMessageId.value = null
+  } catch {
+    copiedMessageId.value = null
+    copyFailedMessageId.value = message.id
+  }
+}
 
 function addMessage(role: MessageRole, text: string): ChatMessage {
   const message: ChatMessage = {
@@ -414,6 +444,7 @@ function startNewChat() {
                 :id="String(message.id)"
                 :role="message.role"
                 :parts="message.parts"
+                :actions="messageActions(message)"
                 :side="message.role === 'user' ? 'right' : 'left'"
                 :variant="message.role === 'user' ? 'soft' : 'naked'"
                 :avatar="message.role === 'assistant' ? { icon: 'i-lucide-sparkles' } : undefined"
