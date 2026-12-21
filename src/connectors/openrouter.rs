@@ -95,10 +95,14 @@ mod tests {
     fn request_uses_standard_openai_fields_and_caps_output_tokens() {
         let request = ChatRequest {
             model: "deepseek/deepseek-v4.1-flash-1214",
-            messages: [
+            messages: vec![
                 ChatMessage {
                     role: "system",
                     content: "system",
+                },
+                ChatMessage {
+                    role: "assistant",
+                    content: "previous answer",
                 },
                 ChatMessage {
                     role: "user",
@@ -114,6 +118,9 @@ mod tests {
         assert_eq!(body["model"], "deepseek/deepseek-v4.1-flash-1214");
         assert_eq!(body["max_tokens"], 4096);
         assert_eq!(body["messages"][0]["role"], "system");
+        assert_eq!(body["messages"][1]["role"], "assistant");
+        assert_eq!(body["messages"][1]["content"], "previous answer");
+        assert_eq!(body["messages"][2]["role"], "user");
         assert!(body.get("reasoning_max_tokens").is_none());
     }
 }

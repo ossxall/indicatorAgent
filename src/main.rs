@@ -16,22 +16,48 @@ async fn main() -> Result<()> {
         return api::serve().await;
     }
 
-    let prompt_override = if args
-        .first()
-        .is_some_and(|argument| argument == "__run_prompt")
-    {
-        Some(
-            args.get(1)
-                .cloned()
-                .context("missing prompt for internal run")?,
-        )
-    } else {
-        None
-    };
-    let is_ui_request = prompt_override.is_some();
+    let (prompt_override, conversation_context, is_ui_request) =
+        match args.first().map(String::as_str) {
+            Some("__run_chat") => {
+                let mut serialized_request = String::new();
+                std::io::stdin()
+                    .read_to_string(&mut serialized_request)
+                    .context("could not read conversation for internal run")?;
+                let request: api::GenerateRequest = serde_json::from_str(&serialized_request)
+                    .context("could not parse conversation for internal run")?;
+                let current_message = request
+                    .messages
+                    .last()
+                    .context("conversation is empty for internal run")?;
+                if current_message.role != api::MessageRole::User {
+                    anyhow::bail!("latest conversation message must be from the user");
+                }
+                (
+                    Some(current_message.content.clone()),
+                    request.messages[..request.messages.len() - 1].to_vec(),
+                    true,
+                )
+            }
+            Some("__run_prompt") => (
+                Some(
+                    args.get(1)
+                        .cloned()
+                        .context("missing prompt for internal run")?,
+                ),
+                Vec::new(),
+                true,
+            ),
+            _ => (None, Vec::new(), false),
+        };
     let session = SessionLogger::new();
     eprintln!("[indicator-agent] starting session {}", session.id());
-    let result = run(&session, prompt_override, is_ui_request).await;
+    let result = run(
+        &session,
+        prompt_override,
+        &conversation_context,
+        is_ui_request,
+    )
+    .await;
     let status = match &result {
         Ok(workflow::RunOutcome::Rejected { .. }) => "rejected",
         Ok(workflow::RunOutcome::Created { .. }) => "succeeded",
@@ -79,6 +105,7 @@ async fn main() -> Result<()> {
 async fn run(
     session: &SessionLogger,
     prompt_override: Option<String>,
+    conversation_context: &[api::ConversationMessage],
     is_ui_request: bool,
 ) -> Result<workflow::RunOutcome> {
     let started = Instant::now();
@@ -242,6 +269,7 @@ async fn run(
     let outcome = workflow::run(
         &llm,
         &prompt,
+        conversation_context,
         &output_dir,
         is_ui_request,
         config.debug_save_spec,

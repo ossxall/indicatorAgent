@@ -15,7 +15,7 @@ use std::{
     process::Stdio,
 };
 use tokio::{
-    io::{AsyncBufReadExt, AsyncReadExt, BufReader},
+    io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
     net::TcpListener,
     process::Command,
 };
@@ -25,8 +25,10 @@ use tower_http::{
 };
 
 const API_ADDRESS: &str = "127.0.0.1:3001";
-const INTERNAL_PROMPT_MODE: &str = "__run_prompt";
+const INTERNAL_CHAT_MODE: &str = "__run_chat";
 const MAX_PROMPT_CHARACTERS: usize = 12_000;
+const MAX_CONVERSATION_CHARACTERS: usize = 60_000;
+const MAX_CONVERSATION_MESSAGES: usize = 100;
 
 #[derive(Clone)]
 struct ApiState {
@@ -34,9 +36,31 @@ struct ApiState {
     zod_dir: PathBuf,
 }
 
-#[derive(Deserialize)]
-struct GenerateRequest {
-    prompt: String,
+#[derive(Clone, Copy, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum MessageRole {
+    User,
+    Assistant,
+}
+
+impl MessageRole {
+    pub(crate) fn as_str(self) -> &'static str {
+        match self {
+            Self::User => "user",
+            Self::Assistant => "assistant",
+        }
+    }
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+pub(crate) struct ConversationMessage {
+    pub(crate) role: MessageRole,
+    pub(crate) content: String,
+}
+
+#[derive(Deserialize, Serialize)]
+pub(crate) struct GenerateRequest {
+    pub(crate) messages: Vec<ConversationMessage>,
 }
 
 #[derive(Serialize)]
@@ -96,7 +120,27 @@ async fn generate_indicator(
     State(state): State<ApiState>,
     Json(request): Json<GenerateRequest>,
 ) -> Result<Json<GenerateResponse>, (StatusCode, Json<GenerateResponse>)> {
-    let prompt = request.prompt.trim();
+    if request.messages.is_empty() || request.messages.len() > MAX_CONVERSATION_MESSAGES {
+        return Err(api_error(
+            StatusCode::BAD_REQUEST,
+            "The conversation must contain between 1 and 100 messages.",
+        ));
+    }
+
+    let Some(current_message) = request.messages.last() else {
+        return Err(api_error(
+            StatusCode::BAD_REQUEST,
+            "Enter an indicator request to continue.",
+        ));
+    };
+    if current_message.role != MessageRole::User {
+        return Err(api_error(
+            StatusCode::BAD_REQUEST,
+            "The latest conversation message must be from the user.",
+        ));
+    }
+
+    let prompt = current_message.content.trim();
     if prompt.is_empty() {
         return Err(api_error(
             StatusCode::BAD_REQUEST,
@@ -109,11 +153,30 @@ async fn generate_indicator(
             "The request is too long. Keep it under 12,000 characters.",
         ));
     }
+    let conversation_characters = request
+        .messages
+        .iter()
+        .map(|message| message.content.chars().count())
+        .sum::<usize>();
+    if conversation_characters > MAX_CONVERSATION_CHARACTERS {
+        return Err(api_error(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            "The conversation is too long. Start a new chat or remove older messages.",
+        ));
+    }
     eprintln!(
-        "[indicator-agent] UI request received ({} characters)",
-        prompt.chars().count()
+        "[indicator-agent] UI request received ({} messages, {} characters)",
+        request.messages.len(),
+        conversation_characters
     );
 
+    let serialized_request = serde_json::to_string(&request).map_err(|error| {
+        eprintln!("[indicator-agent] could not serialize the conversation: {error}");
+        api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "The conversation could not be prepared for the indicator agent.",
+        )
+    })?;
     let executable = std::env::current_exe().map_err(|error| {
         eprintln!("[indicator-agent] could not locate the agent executable: {error}");
         api_error(
@@ -122,10 +185,9 @@ async fn generate_indicator(
         )
     })?;
     let mut child = Command::new(executable)
-        .arg(INTERNAL_PROMPT_MODE)
-        .arg(prompt)
+        .arg(INTERNAL_CHAT_MODE)
         .current_dir(env!("CARGO_MANIFEST_DIR"))
-        .stdin(Stdio::null())
+        .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
@@ -136,6 +198,17 @@ async fn generate_indicator(
                 "The indicator agent could not be started.",
             )
         })?;
+
+    let mut stdin = child.stdin.take().expect("child stdin is piped");
+    if let Err(error) = stdin.write_all(serialized_request.as_bytes()).await {
+        let _ = child.start_kill();
+        eprintln!("[indicator-agent] could not send conversation to agent: {error}");
+        return Err(api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "The conversation could not be sent to the indicator agent.",
+        ));
+    }
+    drop(stdin);
 
     let mut stdout = child.stdout.take().expect("child stdout is piped");
     let mut stderr = BufReader::new(child.stderr.take().expect("child stderr is piped"));
@@ -421,6 +494,18 @@ fn session_id_from_stdout(stdout: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn conversation_messages_preserve_their_roles() {
+        let request: GenerateRequest = serde_json::from_str(
+            r#"{"messages":[{"role":"user","content":"first"},{"role":"assistant","content":"reply"},{"role":"user","content":"follow-up"}]}"#,
+        )
+        .unwrap();
+
+        assert_eq!(request.messages[0].role.as_str(), "user");
+        assert_eq!(request.messages[1].role.as_str(), "assistant");
+        assert_eq!(request.messages[2].content, "follow-up");
+    }
 
     #[test]
     fn extracts_the_generated_html_preview_path() {

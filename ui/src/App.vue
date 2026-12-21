@@ -13,6 +13,11 @@ interface ChatMessage {
   visualizationInstructions?: VisualizationInstructions
 }
 
+interface ChatRequestMessage {
+  role: MessageRole
+  content: string
+}
+
 interface SavedChat {
   id: string
   title: string
@@ -257,6 +262,10 @@ async function submitPrompt() {
   if (!activeChatId.value) activeChatId.value = createChatId()
   addMessage('user', text)
   prompt.value = ''
+  const requestMessages: ChatRequestMessage[] = messages.value.map((message) => ({
+    role: message.role,
+    content: message.parts.map((part) => part.text).join('\n'),
+  }))
   const responseChatId = activeChatId.value
   const responseMessageId = addMessage('assistant', 'Generating and validating your indicator…').id
   isSending.value = true
@@ -266,7 +275,7 @@ async function submitPrompt() {
     const response = await fetch('/api/chat', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ prompt: text }),
+      body: JSON.stringify({ messages: requestMessages }),
     })
     const result = (await response.json()) as GenerateResponse
     if (!response.ok) {

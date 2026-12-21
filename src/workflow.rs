@@ -1,4 +1,5 @@
 use crate::{
+    api::ConversationMessage,
     connectors::AiClient,
     session::SessionLogger,
     subagents::{
@@ -39,6 +40,7 @@ struct BuildContext {
 pub(crate) async fn run(
     llm: &AiClient,
     user_prompt: &str,
+    conversation_context: &[ConversationMessage],
     output_dir: &Path,
     output_dir_is_indicator_directory: bool,
     debug_save_spec: bool,
@@ -59,6 +61,7 @@ pub(crate) async fn run(
     let result = run_pipeline(
         llm,
         user_prompt,
+        conversation_context,
         output_dir,
         output_dir_is_indicator_directory,
         debug_save_spec,
@@ -115,6 +118,7 @@ pub(crate) async fn run(
 async fn run_pipeline(
     llm: &AiClient,
     user_prompt: &str,
+    conversation_context: &[ConversationMessage],
     output_dir: &Path,
     output_dir_is_indicator_directory: bool,
     debug_save_spec: bool,
@@ -130,7 +134,14 @@ async fn run_pipeline(
 
     // 1. Reject unrelated or underspecified requests before doing generation.
     eprintln!("[indicator-agent] master dispatching to Interpreter");
-    let accepted_specification = match interpreter::interpret(llm, user_prompt, session).await? {
+    let accepted_specification = match interpreter::interpret(
+        llm,
+        user_prompt,
+        conversation_context,
+        session,
+    )
+    .await?
+    {
         Interpretation::Reject { reason } => {
             eprintln!(
                 "[indicator-agent] Interpreter rejected request (reason={} characters, elapsed={:.1}s)",

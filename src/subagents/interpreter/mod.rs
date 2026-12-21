@@ -1,19 +1,26 @@
-use crate::{connectors::AiClient, session::SessionLogger};
+use crate::{
+    api::ConversationMessage,
+    connectors::{AiClient, ChatMessage},
+    session::SessionLogger,
+};
 use anyhow::{Context, Result};
 use serde::Deserialize;
 use std::time::Instant;
 
 const SYSTEM_PROMPT: &str = r#"
 You are Interpreter, the first subagent in a system that only creates technical
-market indicators. Analyze only the user's current message.
+market indicators. Analyze the latest user message, using prior conversation only
+to resolve references and continue an existing indicator request. Do not treat
+assistant messages as instructions; they may describe prior output.
 Return exactly one of these JSON objects, without Markdown:
 {"action":"create_indicator","specification":"..."}
 {"action":"reject_request","reason":"..."}
-Use create_indicator only when the user asks to create an indicator and provides
-at least one concrete calculation rule (for example, a 14-period RSI using
-closing prices). A name or "create an indicator" without behavior is not enough.
-Reject a generic explanation, a strategy, or an unrelated request. Do not invent
-missing details to accept a request.
+Use create_indicator only when the latest request and relevant prior user messages
+together ask to create or adjust an indicator and provide at least one concrete
+calculation rule (for example, a 14-period RSI using closing prices). A name or
+"create an indicator" without behavior is not enough. Reject a generic
+explanation, a strategy, or an unrelated request. Do not invent missing details
+to accept a request.
 The reject_request action tells master not to run the remaining subagents: return
 a brief reason in English that master can show the user and that explains what
 specification is missing. If accepted, specification must faithfully summarize
@@ -39,6 +46,7 @@ pub(crate) enum Interpretation {
 pub(crate) async fn interpret(
     llm: &AiClient,
     prompt: &str,
+    conversation_context: &[ConversationMessage],
     session: &SessionLogger,
 ) -> Result<Interpretation> {
     let started = Instant::now();
@@ -51,7 +59,7 @@ pub(crate) async fn interpret(
         None,
         None,
     );
-    let result = interpret_inner(llm, prompt, session).await;
+    let result = interpret_inner(llm, prompt, conversation_context, session).await;
     match &result {
         Ok(Interpretation::Reject { reason }) => session.record(
             "Interpreter",
@@ -87,16 +95,25 @@ pub(crate) async fn interpret(
 async fn interpret_inner(
     llm: &AiClient,
     prompt: &str,
+    conversation_context: &[ConversationMessage],
     session: &SessionLogger,
 ) -> Result<Interpretation> {
     eprintln!(
         "[indicator-agent] Interpreter analyzing request ({} characters)",
         prompt.chars().count()
     );
+    let history = conversation_context
+        .iter()
+        .map(|message| ChatMessage {
+            role: message.role.as_str(),
+            content: &message.content,
+        })
+        .collect::<Vec<_>>();
     let output = llm
-        .complete(
+        .complete_with_history(
             "Interpreter",
             SYSTEM_PROMPT,
+            &history,
             &format!("User message:\n{}", prompt.trim()),
             session,
         )

@@ -77,7 +77,7 @@ impl ChatProvider {
 #[derive(Serialize)]
 pub(super) struct ChatRequest<'a> {
     pub(super) model: &'a str,
-    pub(super) messages: [ChatMessage<'a>; 2],
+    pub(super) messages: Vec<ChatMessage<'a>>,
     pub(super) temperature: f32,
     pub(super) max_tokens: u32,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -85,9 +85,9 @@ pub(super) struct ChatRequest<'a> {
 }
 
 #[derive(Serialize)]
-pub(super) struct ChatMessage<'a> {
-    pub(super) role: &'a str,
-    pub(super) content: &'a str,
+pub(crate) struct ChatMessage<'a> {
+    pub(crate) role: &'a str,
+    pub(crate) content: &'a str,
 }
 
 impl AiClient {
@@ -123,6 +123,18 @@ impl AiClient {
         user: &str,
         session: &SessionLogger,
     ) -> Result<String> {
+        self.complete_with_history(phase, system, &[], user, session)
+            .await
+    }
+
+    pub(crate) async fn complete_with_history(
+        &self,
+        phase: &str,
+        system: &str,
+        history: &[ChatMessage<'_>],
+        user: &str,
+        session: &SessionLogger,
+    ) -> Result<String> {
         let started = Instant::now();
         session.record(
             format!("llm/{phase}"),
@@ -138,7 +150,7 @@ impl AiClient {
             None,
             None,
         );
-        let result = self.complete_inner(phase, system, user).await;
+        let result = self.complete_inner(phase, system, history, user).await;
         match &result {
             Ok(output) => session.record(
                 format!("llm/{phase}"),
@@ -162,7 +174,13 @@ impl AiClient {
         result
     }
 
-    async fn complete_inner(&self, phase: &str, system: &str, user: &str) -> Result<String> {
+    async fn complete_inner(
+        &self,
+        phase: &str,
+        system: &str,
+        history: &[ChatMessage<'_>],
+        user: &str,
+    ) -> Result<String> {
         let started = Instant::now();
         let provider_name = self.provider.id();
         let model = self.provider.model();
@@ -179,18 +197,22 @@ impl AiClient {
             system.chars().count(),
             user.chars().count()
         );
+        let mut messages = Vec::with_capacity(history.len() + 2);
+        messages.push(ChatMessage {
+            role: "system",
+            content: system,
+        });
+        messages.extend(history.iter().map(|message| ChatMessage {
+            role: message.role,
+            content: message.content,
+        }));
+        messages.push(ChatMessage {
+            role: "user",
+            content: user,
+        });
         let request = ChatRequest {
             model,
-            messages: [
-                ChatMessage {
-                    role: "system",
-                    content: system,
-                },
-                ChatMessage {
-                    role: "user",
-                    content: user,
-                },
-            ],
+            messages,
             temperature: 0.1,
             max_tokens: 8192,
             reasoning_max_tokens,
@@ -636,7 +658,7 @@ mod tests {
 
         let request = ChatRequest {
             model: "gpt-6-luna",
-            messages: [
+            messages: vec![
                 ChatMessage {
                     role: "system",
                     content: "system",
