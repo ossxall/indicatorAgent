@@ -18,8 +18,8 @@ const CODE_REASONING_MAX_TOKENS: u32 = 3_072;
 const CODE_RETRY_REASONING_MAX_TOKENS: u32 = 1_024;
 const SPEC_REPAIR_REASONING_MAX_TOKENS: u32 = 2_048;
 const SPEC_REPAIR_RETRY_REASONING_MAX_TOKENS: u32 = 768;
-const TEST_REASONING_MAX_TOKENS: u32 = 768;
-const TEST_RETRY_REASONING_MAX_TOKENS: u32 = 512;
+const TEST_REPAIR_REASONING_MAX_TOKENS: u32 = 1_024;
+const TEST_REPAIR_RETRY_REASONING_MAX_TOKENS: u32 = 512;
 
 #[derive(Clone)]
 pub(crate) struct LlmClient {
@@ -252,11 +252,11 @@ fn describe_usage(response: &Value) -> String {
 }
 
 fn reasoning_budget(phase: &str) -> u32 {
-    if phase.starts_with("specBuilder/tests") {
+    if phase.starts_with("specBuilder/tests/repair") {
         if phase.ends_with("/retry") {
-            TEST_RETRY_REASONING_MAX_TOKENS
+            TEST_REPAIR_RETRY_REASONING_MAX_TOKENS
         } else {
-            TEST_REASONING_MAX_TOKENS
+            TEST_REPAIR_REASONING_MAX_TOKENS
         }
     } else if phase.starts_with("specBuilder/code") {
         if phase.ends_with("/retry") {
@@ -444,9 +444,9 @@ mod tests {
     }
 
     #[test]
-    fn test_generation_uses_a_smaller_reasoning_budget() {
-        assert_eq!(reasoning_budget("specBuilder/tests"), 768);
-        assert_eq!(reasoning_budget("specBuilder/tests/retry"), 512);
+    fn generation_phases_use_their_reasoning_budgets() {
+        assert_eq!(reasoning_budget("specBuilder/tests/repair"), 1_024);
+        assert_eq!(reasoning_budget("specBuilder/tests/repair/retry"), 512);
         assert_eq!(reasoning_budget("specBuilder/code"), 3_072);
         assert_eq!(reasoning_budget("specBuilder/code/retry"), 1_024);
         assert_eq!(reasoning_budget("specBuilder/spec-repair"), 2_048);

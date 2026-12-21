@@ -24,7 +24,11 @@ ejecutable y preciso para un indicador TypeScript. Devuelve solo JSON válido:
   "algorithm":["ordered, unambiguous implementation steps"],
   "output":{"name":"...","type":"(number | null)[]","alignment":"same_length_as_first_input","warmup":"null values until enough samples exist"},
   "edge_cases":["..."],
-  "properties_to_test":["exactly three executable invariants for fast-check"]
+  "properties_to_test":[
+    {"description":"output length matches the primary input","code":"fc.property(fc.array(fc.double({ min: 0, max: 10000, noNaN: true, noDefaultInfinity: true }), { maxLength: 100 }), (C) => calculate({ C }).length === C.length)"},
+    {"description":"all non-null outputs are finite","code":"fc.property(fc.array(fc.double({ min: 0, max: 10000, noNaN: true, noDefaultInfinity: true }), { maxLength: 100 }), (C) => calculate({ C }).every((value) => value === null || Number.isFinite(value)))"},
+    {"description":"a constant input preserves its value after warmup","code":"fc.property(fc.integer({ min: 0, max: 100 }), (value) => calculate({ C: Array(20).fill(value) }).every((result) => result === null || result === value))"}
+  ]
 }
 Reglas:
 - Conserva la fórmula, campos, parámetros y semántica que pide la especificación
@@ -51,11 +55,18 @@ Reglas:
   vacía produce []; usa null para calentamiento o resultados no calculables.
   Todo resultado no nulo debe ser finito; si una operación desborda o produce
   un valor no finito, devuelve null para esa muestra.
-- `properties_to_test` contiene exactamente tres afirmaciones verificables:
-  longitud, finitud de valores no nulos y una invariante matemática específica.
-  Las propiedades numéricas deben acotar un dominio seguro y usar tolerancia
-  cuando corresponda; IEEE-754 puede redondear o desbordar. No prometas
-  identidades exactas para entradas arbitrarias.
+- `properties_to_test` contiene exactamente tres objetos con `description` y
+  `code`. `code` debe ser una expresión TypeScript completa
+  `fc.property(arbitrarios..., (valores) => boolean)`; no una descripción ni
+  `fc.assert`. `specBuilder` la insertará y ejecutará literalmente con los
+  imports `fc` y `calculate` ya disponibles. Incluye una propiedad de longitud,
+  otra de finitud de resultados no nulos y una invariante matemática específica.
+  Los arbitrarios deben generar solo valores finitos de dominio seguro y acotado,
+  con series de igual longitud para todas las entradas. Usa tolerancia si
+  corresponde: IEEE-754 puede redondear o desbordar; no prometas identidades
+  exactas para entradas arbitrarias. Cada callback debe devolver boolean. No
+  uses propiedades vacías o vacuas (por ejemplo, resultados siempre null):
+  genera muestras suficientes para alcanzar el calentamiento.
 - Enumera solo casos límite pertinentes, incluidos vacío, calentamiento y
   límites de parámetros cuando existan. Las descripciones deben ser breves,
   concretas y comprobables; elimina redundancias.
@@ -77,7 +88,14 @@ pub(crate) struct IndicatorSpec {
     pub(crate) algorithm: Vec<String>,
     pub(crate) output: OutputSpec,
     pub(crate) edge_cases: Vec<String>,
-    pub(crate) properties_to_test: Vec<String>,
+    pub(crate) properties_to_test: Vec<TestProperty>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct TestProperty {
+    pub(crate) description: String,
+    pub(crate) code: String,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -236,13 +254,22 @@ pub(crate) fn validate(spec: &IndicatorSpec) -> Result<()> {
     {
         bail!("la salida debe ser una serie alineada con la primera entrada");
     }
-    if spec.properties_to_test.len() != 3
-        || spec
-            .properties_to_test
-            .iter()
-            .any(|property| property.trim().is_empty())
-    {
-        bail!("se requieren exactamente tres propiedades de prueba no vacías");
+    if spec.properties_to_test.len() != 3 {
+        bail!("se requieren exactamente tres propiedades de prueba");
+    }
+    for property in &spec.properties_to_test {
+        let code = property.code.trim();
+        if property.description.trim().is_empty()
+            || !code.starts_with("fc.property(")
+            || !code.ends_with(')')
+            || code.matches("fc.property").count() != 1
+            || code.contains("fc.assert")
+            || code.chars().count() > 10_000
+        {
+            bail!(
+                "cada propiedad debe incluir una descripción y una expresión fc.property(...) válida"
+            );
+        }
     }
     let mut parameter_names = std::collections::HashSet::new();
     for parameter in &spec.parameters {
@@ -392,9 +419,18 @@ mod tests {
             },
             edge_cases: vec!["empty input".into()],
             properties_to_test: vec![
-                "length matches input".into(),
-                "finite output".into(),
-                "constant input yields same average".into(),
+                TestProperty {
+                    description: "length matches input".into(),
+                    code: "fc.property(fc.array(fc.integer()), (C) => calculate({ C }).length === C.length)".into(),
+                },
+                TestProperty {
+                    description: "finite output".into(),
+                    code: "fc.property(fc.array(fc.integer()), (C) => calculate({ C }).every((value) => value === null || Number.isFinite(value)))".into(),
+                },
+                TestProperty {
+                    description: "constant input yields same average".into(),
+                    code: "fc.property(fc.integer(), (value) => calculate({ C: Array(20).fill(value) }).every((result) => result === null || result === value))".into(),
+                },
             ],
         }
     }
@@ -432,20 +468,32 @@ mod tests {
         assert!(SYSTEM_PROMPT.contains("IEEE-754"));
         assert!(SYSTEM_PROMPT.contains("dominio seguro"));
         assert!(SYSTEM_PROMPT.contains("tolerancia"));
+        assert!(SYSTEM_PROMPT.contains("fc.property(arbitrarios"));
+        assert!(SYSTEM_PROMPT.contains("insertará y ejecutará literalmente"));
         assert!(SYSTEM_PROMPT.contains("zod_schemas"));
         assert!(SYSTEM_PROMPT.contains("typescript_types"));
         assert!(SYSTEM_PROMPT.contains("modo estricto"));
-        assert!(SYSTEM_PROMPT.contains("exactamente tres afirmaciones"));
+        assert!(SYSTEM_PROMPT.contains("exactamente tres objetos"));
         assert!(SYSTEM_PROMPT.contains("devuelve null para esa muestra"));
     }
 
     #[test]
     fn requires_exactly_three_test_properties() {
         let mut spec = example_spec();
-        spec.properties_to_test.push("another invariant".into());
+        spec.properties_to_test.push(TestProperty {
+            description: "another invariant".into(),
+            code: "fc.property(fc.constant(true), (value) => value)".into(),
+        });
         assert!(validate(&spec).is_err());
         spec.properties_to_test.pop();
         spec.properties_to_test.pop();
+        assert!(validate(&spec).is_err());
+    }
+
+    #[test]
+    fn rejects_test_properties_that_are_only_descriptions() {
+        let mut spec = example_spec();
+        spec.properties_to_test[0].code = "length matches input".into();
         assert!(validate(&spec).is_err());
     }
 

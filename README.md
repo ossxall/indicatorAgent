@@ -57,11 +57,13 @@ El `master` coordina los subagentes `Interpreter`, `specIndicator` y
 `Interpreter` rechaza peticiones que no solicitan un indicador o que no
 contienen una especificación mínima. `specIndicator` convierte la petición en
 un contrato estructurado que usa una o más series `O`, `H`, `L`, `C`, `V` o
-`T`, define la salida, incluye los esquemas Zod de entradas y parámetros, y
-enumera propiedades verificables. También declara los tipos TypeScript
-inferidos desde Zod y la firma de salida. `specBuilder` usa esos contratos en el
-código TypeScript y genera por separado los tests de propiedades; compila con
-TypeScript en modo estricto y ejecuta los tests en un entorno temporal aislado.
+`T`, define la salida e incluye los esquemas Zod, los tipos TypeScript inferidos
+y exactamente tres propiedades `fc.property(...)` con su código explícito.
+`specBuilder` copia esas propiedades en el test, añade comprobaciones
+deterministas, compila con TypeScript en modo estricto y ejecuta los tests en un
+entorno temporal aislado. Si una propiedad falla, repara su código con el
+diagnóstico y vuelve a ejecutarlo sin cambiar su descripción/invariante; si
+persiste el fallo, continúa con la reparación de la implementación.
 Además, cada indicador debe pasar una prueba con 5.000 barras OHLCV
 deterministas. Puede reparar la especificación/código hasta cinco intentos.
 
