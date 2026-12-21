@@ -62,8 +62,13 @@ impl LlmClient {
 
     pub(crate) async fn complete(&self, phase: &str, system: &str, user: &str) -> Result<String> {
         let started = Instant::now();
+        let reasoning_max_tokens = if phase.ends_with("/retry") {
+            1_024
+        } else {
+            4_096
+        };
         eprintln!(
-            "[indicator-agent] OpenCode request started: {phase} (model={}, system_prompt={} characters, user_prompt={} characters)",
+            "[indicator-agent] OpenCode request started: {phase} (model={}, system_prompt={} characters, user_prompt={} characters, reasoning_max_tokens={reasoning_max_tokens})",
             self.model,
             system.chars().count(),
             user.chars().count()
@@ -82,7 +87,7 @@ impl LlmClient {
             ],
             temperature: 0.1,
             max_tokens: 8192,
-            reasoning_max_tokens: 4096,
+            reasoning_max_tokens,
         };
         let mut response = self
             .client
@@ -166,10 +171,19 @@ impl LlmClient {
             .get("choices")
             .and_then(Value::as_array)
             .map_or(0, Vec::len);
-        let content = response
+        let text_choice = response
             .get("choices")
             .and_then(Value::as_array)
-            .and_then(|choices| choices.iter().find_map(extract_choice_content));
+            .and_then(|choices| {
+                choices
+                    .iter()
+                    .find(|choice| extract_choice_content(choice).is_some())
+            });
+        let finish_reason = text_choice
+            .and_then(|choice| choice.get("finish_reason"))
+            .and_then(Value::as_str)
+            .unwrap_or("unknown");
+        let content = text_choice.and_then(extract_choice_content);
         let Some(content) = content else {
             let diagnostic = describe_response(&response);
             eprintln!(
@@ -179,8 +193,13 @@ impl LlmClient {
                 "OpenCode devolvió una respuesta sin contenido de texto durante {phase}: {diagnostic}"
             );
         };
+        if finish_reason == "length" {
+            eprintln!(
+                "[indicator-agent] OpenCode response may be truncated: {phase} (finish_reason=length)"
+            );
+        }
         eprintln!(
-            "[indicator-agent] OpenCode request completed: {phase} (choices={choices}, content={} characters, elapsed={:.1}s)",
+            "[indicator-agent] OpenCode request completed: {phase} (choices={choices}, finish_reason={finish_reason}, content={} characters, elapsed={:.1}s)",
             content.chars().count(),
             started.elapsed().as_secs_f64()
         );
