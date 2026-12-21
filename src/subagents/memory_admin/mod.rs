@@ -1550,6 +1550,12 @@ mod tests {
                 alignment: "same_length_as_first_input".to_owned(),
                 warmup: "null until ready".to_owned(),
             },
+            visual_specification: crate::subagents::spec_indicator::VisualSpecification {
+                series_style: "line".to_owned(),
+                value_range: "bounded from 0 to 100".to_owned(),
+                reference_levels: vec!["30".to_owned(), "70".to_owned()],
+                rationale: "A line highlights oscillator movement and thresholds.".to_owned(),
+            },
             edge_cases: vec!["empty input".to_owned()],
             properties_to_test: Vec::new(),
         }

@@ -220,7 +220,9 @@ async fn prepare_build_context(
                     "[indicator-agent] implementation_memory found a compatible successful implementation for {}",
                     spec.name
                 );
+                let visual_specification = spec.visual_specification.clone();
                 spec = implementation.spec;
+                spec.visual_specification = visual_specification;
                 reusable_source = Some(implementation.source);
                 reusable_tests = Some(implementation.tests);
             }
