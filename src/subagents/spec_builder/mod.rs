@@ -172,8 +172,9 @@ pub(crate) async fn build_and_test(
              Contexto del fallo anterior (vacío en el primer intento):\n{}",
             bounded(&previous_failure_context, 12_000)
         );
+        let code_phase = phase_for_attempt("specBuilder/code", attempt);
         let source = match llm
-            .complete("specBuilder/code", CODE_SYSTEM_PROMPT, &code_prompt)
+            .complete(&code_phase, CODE_SYSTEM_PROMPT, &code_prompt)
             .await
         {
             Ok(response) => response,
@@ -212,8 +213,9 @@ pub(crate) async fn build_and_test(
         eprintln!(
             "[indicator-agent] specBuilder attempt {attempt}/{MAX_ATTEMPTS}: generating fast-check properties"
         );
+        let tests_phase = phase_for_attempt("specBuilder/tests", attempt);
         let tests = match llm
-            .complete("specBuilder/tests", TEST_SYSTEM_PROMPT, &test_prompt)
+            .complete(&tests_phase, TEST_SYSTEM_PROMPT, &test_prompt)
             .await
         {
             Ok(response) => response,
@@ -767,6 +769,14 @@ fn bounded(text: &str, max_chars: usize) -> String {
     }
 }
 
+fn phase_for_attempt(phase: &str, attempt: usize) -> String {
+    if attempt > 1 {
+        format!("{phase}/retry")
+    } else {
+        phase.to_owned()
+    }
+}
+
 fn format_failure_context(
     attempt: usize,
     failed_stage: &str,
@@ -927,6 +937,15 @@ export function calculate(input: IndicatorInput, options?: IndicatorOptions): (n
         assert!(context.contains("export function calculate()"));
         assert!(context.contains("fc.assert(fc.property"));
         assert!(context.chars().count() <= RETRY_CONTEXT_LIMIT);
+    }
+
+    #[test]
+    fn retry_attempts_use_retry_phase() {
+        assert_eq!(phase_for_attempt("specBuilder/code", 1), "specBuilder/code");
+        assert_eq!(
+            phase_for_attempt("specBuilder/tests", 2),
+            "specBuilder/tests/retry"
+        );
     }
 
     #[test]
