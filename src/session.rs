@@ -140,6 +140,22 @@ impl SessionLogger {
         self.persist_to(Path::new("sessions"))
     }
 
+    pub(crate) fn prepare_indicator_output_dir(&self) -> std::io::Result<PathBuf> {
+        self.prepare_indicator_output_dir_in(Path::new("sessions"))
+    }
+
+    fn prepare_indicator_output_dir_in(&self, sessions_root: &Path) -> std::io::Result<PathBuf> {
+        fs::create_dir_all(sessions_root)?;
+        let session_dir = sessions_root.join(self.id());
+        create_private_directory(&session_dir)?;
+        let indicator_dir = session_dir.join("indicator");
+        if let Err(error) = fs::create_dir(&indicator_dir) {
+            let _ = fs::remove_dir(&session_dir);
+            return Err(error);
+        }
+        Ok(indicator_dir)
+    }
+
     fn persist_to(&self, sessions_root: &Path) -> std::io::Result<PathBuf> {
         let document = {
             let document = self.lock();
@@ -174,7 +190,11 @@ impl SessionLogger {
         )?;
 
         let session_dir = sessions_root.join(self.id());
-        fs::rename(&staging.path, &session_dir)?;
+        if session_dir.join("indicator").is_dir() {
+            publish_session_files(&staging.path, &session_dir)?;
+        } else {
+            fs::rename(&staging.path, &session_dir)?;
+        }
         let path = session_dir.join("session.json");
         Ok(path)
     }
@@ -184,6 +204,17 @@ impl SessionLogger {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
+}
+
+fn publish_session_files(staging: &Path, session_dir: &Path) -> io::Result<()> {
+    let session_json = session_dir.join("session.json");
+    let timeline_html = session_dir.join("timeline.html");
+    fs::rename(staging.join("session.json"), &session_json)?;
+    if let Err(error) = fs::rename(staging.join("timeline.html"), &timeline_html) {
+        let _ = fs::remove_file(session_json);
+        return Err(error);
+    }
+    fs::remove_dir(staging)
 }
 
 struct StagingDirectory {
@@ -357,6 +388,48 @@ mod tests {
         assert_eq!(fs::read(session_dir.join("existing")).unwrap(), b"keep");
         assert_eq!(fs::read_dir(root.path()).unwrap().count(), 1);
         assert_eq!(fs::read_dir(&session_dir).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn persists_session_logs_alongside_generated_indicator_artifacts() {
+        let root = tempfile::tempdir().unwrap();
+        let session = SessionLogger::new();
+        let session_id = session.id();
+        let indicator_dir = session
+            .prepare_indicator_output_dir_in(root.path())
+            .unwrap();
+        fs::write(indicator_dir.join("index.html"), "<html>preview</html>").unwrap();
+        fs::write(
+            indicator_dir.join("rsi.js"),
+            "export const calculate = () => [];",
+        )
+        .unwrap();
+        fs::write(
+            indicator_dir.join("rsi.ts"),
+            "export const calculate = () => [];",
+        )
+        .unwrap();
+        session.persist_to(root.path()).unwrap();
+        let session_dir = root.path().join(session_id);
+
+        assert!(
+            fs::read_to_string(session_dir.join("session.json"))
+                .unwrap()
+                .contains("\"session_id\"")
+        );
+        assert_eq!(
+            fs::read_to_string(session_dir.join("indicator/index.html")).unwrap(),
+            "<html>preview</html>"
+        );
+        assert_eq!(
+            fs::read_to_string(session_dir.join("indicator/rsi.js")).unwrap(),
+            "export const calculate = () => [];"
+        );
+        assert_eq!(
+            fs::read_to_string(session_dir.join("indicator/rsi.ts")).unwrap(),
+            "export const calculate = () => [];"
+        );
+        assert!(session_dir.join("timeline.html").is_file());
     }
 
     #[test]

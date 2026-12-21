@@ -2,13 +2,15 @@ use crate::config::Config;
 use anyhow::{Context, Result};
 use axum::{
     Json, Router,
-    extract::State,
-    http::{Method, StatusCode},
+    body::Body,
+    extract::{Path as AxumPath, State},
+    http::{Method, StatusCode, header},
+    response::{IntoResponse, Redirect, Response},
     routing::{get, post},
 };
 use serde::{Deserialize, Serialize};
 use std::{
-    path::{Component, Path, PathBuf},
+    path::{Path, PathBuf},
     process::Stdio,
 };
 use tokio::{
@@ -27,7 +29,8 @@ const MAX_PROMPT_CHARACTERS: usize = 12_000;
 
 #[derive(Clone)]
 struct ApiState {
-    output_dir: PathBuf,
+    sessions_dir: PathBuf,
+    zod_dir: PathBuf,
 }
 
 #[derive(Deserialize)]
@@ -63,9 +66,18 @@ pub(crate) async fn serve() -> Result<()> {
     let app = Router::new()
         .route("/api/health", get(|| async { StatusCode::NO_CONTENT }))
         .route("/api/chat", post(generate_indicator))
+        .route(
+            "/sessions/{session_id}/indicator",
+            get(session_preview_index),
+        )
+        .route(
+            "/sessions/{session_id}/indicator/{*asset_path}",
+            get(session_preview_asset),
+        )
         .merge(static_assets)
         .with_state(ApiState {
-            output_dir: config.output_dir,
+            sessions_dir: repo_root.join("sessions"),
+            zod_dir: repo_root.join("ui/node_modules/zod"),
         });
 
     let listener = TcpListener::bind(API_ADDRESS)
@@ -78,7 +90,6 @@ pub(crate) async fn serve() -> Result<()> {
 }
 
 async fn generate_indicator(
-    State(state): State<ApiState>,
     Json(request): Json<GenerateRequest>,
 ) -> Result<Json<GenerateResponse>, (StatusCode, Json<GenerateResponse>)> {
     let prompt = request.prompt.trim();
@@ -198,7 +209,7 @@ async fn generate_indicator(
         }));
     }
 
-    let preview_url = preview_url_from_stdout(&stdout, &state.output_dir).ok_or_else(|| {
+    let preview_url = preview_url_from_stdout(&stdout).ok_or_else(|| {
         eprintln!("[indicator-agent] successful UI generation did not report a valid preview path");
         api_error(
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -223,6 +234,95 @@ fn api_error(status: StatusCode, message: &str) -> (StatusCode, Json<GenerateRes
     )
 }
 
+async fn session_preview_index(
+    AxumPath(session_id): AxumPath<String>,
+) -> Result<Redirect, StatusCode> {
+    if !valid_session_id(&session_id) {
+        return Err(StatusCode::NOT_FOUND);
+    }
+
+    Ok(Redirect::temporary(&format!(
+        "/sessions/{session_id}/indicator/index.html"
+    )))
+}
+
+async fn session_preview_asset(
+    State(state): State<ApiState>,
+    AxumPath((session_id, asset_path)): AxumPath<(String, String)>,
+) -> Result<Response, StatusCode> {
+    if !valid_session_id(&session_id) || !valid_preview_asset_path(&asset_path) {
+        return Err(StatusCode::NOT_FOUND);
+    }
+
+    let path = state
+        .sessions_dir
+        .join(session_id)
+        .join("indicator")
+        .join(&asset_path);
+    let contents = match tokio::fs::read(path).await {
+        Ok(contents) => contents,
+        Err(_) => {
+            let Some(zod_asset) = asset_path.strip_prefix("node_modules/zod/") else {
+                return Err(StatusCode::NOT_FOUND);
+            };
+            tokio::fs::read(state.zod_dir.join(zod_asset))
+                .await
+                .map_err(|_| StatusCode::NOT_FOUND)?
+        }
+    };
+    let content_type = match Path::new(&asset_path)
+        .extension()
+        .and_then(|extension| extension.to_str())
+    {
+        Some("html") => "text/html; charset=utf-8",
+        Some("js" | "mjs") => "text/javascript; charset=utf-8",
+        Some("json" | "map") => "application/json; charset=utf-8",
+        _ => "application/octet-stream",
+    };
+
+    Ok(([(header::CONTENT_TYPE, content_type)], Body::from(contents)).into_response())
+}
+
+fn valid_session_id(session_id: &str) -> bool {
+    !session_id.is_empty()
+        && session_id.len() <= 128
+        && session_id
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
+}
+
+fn valid_preview_asset_path(asset_path: &str) -> bool {
+    if asset_path == "index.html" {
+        return true;
+    }
+
+    if let Some(slug) = asset_path.strip_suffix(".js")
+        && !slug.contains('/')
+    {
+        return valid_indicator_slug(slug);
+    }
+
+    let Some(zod_path) = asset_path.strip_prefix("node_modules/zod/") else {
+        return false;
+    };
+    !zod_path.is_empty()
+        && zod_path.split('/').all(|component| {
+            !component.is_empty()
+                && component != "."
+                && component != ".."
+                && component
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || b"._-".contains(&byte))
+        })
+}
+
+fn valid_indicator_slug(slug: &str) -> bool {
+    !slug.is_empty()
+        && slug
+            .bytes()
+            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_')
+}
+
 fn rejection_message(stdout: &str) -> Option<&str> {
     stdout.lines().find_map(|line| {
         line.strip_prefix("Solicitud rechazada:")
@@ -231,33 +331,27 @@ fn rejection_message(stdout: &str) -> Option<&str> {
     })
 }
 
-fn preview_url_from_stdout(stdout: &str, output_dir: &Path) -> Option<String> {
+fn preview_url_from_stdout(stdout: &str) -> Option<String> {
+    let session_id = stdout.lines().find_map(|line| {
+        line.strip_prefix("Sesión:")
+            .map(str::trim)
+            .filter(|session_id| valid_session_id(session_id))
+    })?;
     let path = stdout.lines().find_map(|line| {
         line.strip_prefix("Vista:")
             .map(str::trim)
             .filter(|path| !path.is_empty())
             .map(PathBuf::from)
     })?;
-    let relative_path = path.strip_prefix(output_dir).ok()?;
-    let mut components = relative_path.components();
-    let Component::Normal(slug) = components.next()? else {
-        return None;
-    };
-    if components.next()? != Component::Normal("index.html".as_ref()) || components.next().is_some()
-    {
+    let expected_path = PathBuf::from("sessions")
+        .join(session_id)
+        .join("indicator")
+        .join("index.html");
+    if path != expected_path {
         return None;
     }
 
-    let slug = slug.to_str()?;
-    if slug.is_empty()
-        || !slug
-            .bytes()
-            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_')
-    {
-        return None;
-    }
-
-    Some(format!("/generated_indicators/{slug}/index.html"))
+    Some(format!("/sessions/{session_id}/indicator"))
 }
 
 #[cfg(test)]
@@ -266,22 +360,48 @@ mod tests {
 
     #[test]
     fn extracts_the_generated_html_preview_path() {
-        let stdout = "Indicator generated.\nVista: sessions/indicator/my_rsi/index.html\n";
+        let stdout = "Indicator generated.\nVista: sessions/12345-42-0000/indicator/index.html\nSesión: 12345-42-0000\n";
 
         assert_eq!(
-            preview_url_from_stdout(stdout, Path::new("sessions/indicator")),
-            Some("/generated_indicators/my_rsi/index.html".to_owned())
+            preview_url_from_stdout(stdout),
+            Some("/sessions/12345-42-0000/indicator".to_owned())
         );
     }
 
     #[test]
     fn does_not_expose_paths_outside_the_generated_indicator_directory() {
-        let stdout = "Vista: sessions/indicator/../session.json\n";
+        let stdout =
+            "Vista: sessions/12345-42-0000/indicator/../session.json\nSesión: 12345-42-0000\n";
 
-        assert_eq!(
-            preview_url_from_stdout(stdout, Path::new("sessions/indicator")),
-            None
-        );
+        assert_eq!(preview_url_from_stdout(stdout), None);
+    }
+
+    #[test]
+    fn requires_a_valid_session_id_for_preview_links() {
+        let stdout =
+            "Vista: sessions/../session.json/indicator/index.html\nSesión: ../session.json\n";
+
+        assert_eq!(preview_url_from_stdout(stdout), None);
+    }
+
+    #[test]
+    fn does_not_accept_previews_outside_the_session_indicator_directory() {
+        let stdout = "Vista: sessions/indicator/rsi/index.html\nSesión: 12345-42-0000\n";
+
+        assert_eq!(preview_url_from_stdout(stdout), None);
+    }
+
+    #[test]
+    fn preview_assets_are_limited_to_the_indicator_and_zod_runtime() {
+        assert!(valid_preview_asset_path("index.html"));
+        assert!(valid_preview_asset_path("my_rsi.js"));
+        assert!(valid_preview_asset_path("node_modules/zod/v3/external.js"));
+        assert!(!valid_preview_asset_path("../session.json"));
+        assert!(!valid_preview_asset_path("session.json"));
+        assert!(!valid_preview_asset_path("node_modules/other/index.js"));
+        assert!(!valid_preview_asset_path(
+            "node_modules/zod/../../session.json"
+        ));
     }
 
     #[test]

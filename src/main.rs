@@ -28,9 +28,10 @@ async fn main() -> Result<()> {
     } else {
         None
     };
+    let is_ui_request = prompt_override.is_some();
     let session = SessionLogger::new();
     eprintln!("[indicator-agent] starting session {}", session.id());
-    let result = run(&session, prompt_override).await;
+    let result = run(&session, prompt_override, is_ui_request).await;
     let status = match &result {
         Ok(workflow::RunOutcome::Rejected { .. }) => "rejected",
         Ok(workflow::RunOutcome::Created { .. }) => "succeeded",
@@ -49,8 +50,7 @@ async fn main() -> Result<()> {
     };
     session.finish(status);
 
-    let persisted = session.persist();
-    match persisted {
+    match session.persist() {
         Ok(path) => {
             eprintln!(
                 "[indicator-agent] session {} logs saved to {}",
@@ -78,6 +78,7 @@ async fn main() -> Result<()> {
 async fn run(
     session: &SessionLogger,
     prompt_override: Option<String>,
+    is_ui_request: bool,
 ) -> Result<workflow::RunOutcome> {
     let started = Instant::now();
     session.record("request", "started", None, None, None, None, None);
@@ -151,6 +152,15 @@ async fn run(
         "[indicator-agent] configuration loaded (output_dir={}, save_spec={})",
         config.output_dir.display(),
         config.debug_save_spec
+    );
+    let output_dir = if is_ui_request {
+        session.prepare_indicator_output_dir()?
+    } else {
+        config.output_dir.clone()
+    };
+    eprintln!(
+        "[indicator-agent] indicator output directory selected: {}",
+        output_dir.display()
     );
     session.record("llm/configuration", "started", None, None, None, None, None);
     let llm = match connectors::AiClient::from_env() {
@@ -231,7 +241,8 @@ async fn run(
     let outcome = workflow::run(
         &llm,
         &prompt,
-        &config.output_dir,
+        &output_dir,
+        is_ui_request,
         config.debug_save_spec,
         memory_admin.as_ref(),
         session,

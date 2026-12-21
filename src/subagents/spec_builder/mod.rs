@@ -127,6 +127,27 @@ pub(crate) fn save_expanded_spec_if_enabled(
     }
 }
 
+pub(crate) fn save_expanded_spec_directly_if_enabled(
+    indicator_dir: &Path,
+    spec: &IndicatorSpec,
+    enabled: bool,
+) -> Result<Option<PathBuf>> {
+    if enabled {
+        fs::create_dir_all(indicator_dir)
+            .with_context(|| format!("no se pudo crear {}", indicator_dir.display()))?;
+        let path = indicator_dir.join("spec.json");
+        let contents = format!("{}\n", spec_indicator::to_prompt_json(spec)?);
+        write_file(path.clone(), &contents)?;
+        eprintln!(
+            "[indicator-agent] expanded specification saved (existing file replaced if present): {}",
+            path.display()
+        );
+        Ok(Some(path))
+    } else {
+        Ok(None)
+    }
+}
+
 pub(crate) fn save_expanded_spec(output_dir: &Path, spec: &IndicatorSpec) -> Result<PathBuf> {
     let indicator_dir = output_dir.join(slugify(&spec.name));
     fs::create_dir_all(&indicator_dir)
@@ -1242,8 +1263,49 @@ pub(crate) fn save_artifacts(
 ) -> Result<ArtifactPaths> {
     let name = slugify(indicator_name);
     let indicator_dir = output_dir.join(&name);
-    fs::create_dir_all(&indicator_dir)
-        .with_context(|| format!("no se pudo crear {}", output_dir.display()))?;
+    save_artifacts_in_directory(
+        &indicator_dir,
+        &name,
+        source,
+        javascript,
+        tests,
+        package_json,
+        index_html,
+    )
+}
+
+pub(crate) fn save_artifacts_directly(
+    indicator_dir: &Path,
+    indicator_name: &str,
+    source: &str,
+    javascript: &str,
+    tests: &str,
+    package_json: &str,
+    index_html: &str,
+) -> Result<ArtifactPaths> {
+    let name = slugify(indicator_name);
+    save_artifacts_in_directory(
+        indicator_dir,
+        &name,
+        source,
+        javascript,
+        tests,
+        package_json,
+        index_html,
+    )
+}
+
+fn save_artifacts_in_directory(
+    indicator_dir: &Path,
+    name: &str,
+    source: &str,
+    javascript: &str,
+    tests: &str,
+    package_json: &str,
+    index_html: &str,
+) -> Result<ArtifactPaths> {
+    fs::create_dir_all(indicator_dir)
+        .with_context(|| format!("no se pudo crear {}", indicator_dir.display()))?;
     let artifacts = [
         (format!("{name}.ts"), source),
         (format!("{name}.js"), javascript),
@@ -1258,7 +1320,7 @@ pub(crate) fn save_artifacts(
         .collect::<Vec<_>>();
     let mut staged = Vec::with_capacity(artifacts.len());
     for (target, (_, contents)) in targets.iter().zip(&artifacts) {
-        let mut temporary = tempfile::NamedTempFile::new_in(&indicator_dir)
+        let mut temporary = tempfile::NamedTempFile::new_in(indicator_dir)
             .context("no se pudo crear un archivo temporal de salida")?;
         temporary
             .write_all(contents.as_bytes())
@@ -1710,6 +1772,43 @@ import { calculate } from "node:fs";
             )
             .is_ok()
         );
+    }
+
+    #[test]
+    fn saves_artifacts_directly_into_a_session_indicator_directory() {
+        let session_indicator_dir = tempfile::tempdir().unwrap();
+        let paths = save_artifacts_directly(
+            session_indicator_dir.path(),
+            "SimpleAverage",
+            "export const calculate = () => [];",
+            "export const calculate = () => [];",
+            "test source",
+            &package_json(),
+            "<html>preview</html>",
+        )
+        .unwrap();
+
+        assert_eq!(paths.index, session_indicator_dir.path().join("index.html"));
+        assert!(
+            session_indicator_dir
+                .path()
+                .join("simple_average.ts")
+                .is_file()
+        );
+        assert!(
+            session_indicator_dir
+                .path()
+                .join("simple_average.js")
+                .is_file()
+        );
+        assert!(
+            session_indicator_dir
+                .path()
+                .join("simple_average.test.ts")
+                .is_file()
+        );
+        assert!(session_indicator_dir.path().join("package.json").is_file());
+        assert!(!session_indicator_dir.path().join("simple_average").exists());
     }
 
     #[test]

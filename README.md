@@ -150,8 +150,12 @@ npm --prefix ui run dev
 ```
 
 Open `http://127.0.0.1:5173`. Chat requests run through the agent API on port
-`3001`; after validation, the generated `index.html` is embedded in the same
-conversation. The UI proxies generated indicator and chart assets to the API.
+`3001`; after validation, the API returns the session preview URL at
+`/sessions/<session_id>/indicator`, and the conversation displays that preview in
+an iframe. For chat requests, the agent writes the generated indicator artifacts
+directly to `sessions/<session_id>/indicator` (without installed dependencies).
+The API serves only preview assets from each session directory; session logs
+remain private. The UI proxies session previews and chart assets to the API.
 
 ## Uso
 

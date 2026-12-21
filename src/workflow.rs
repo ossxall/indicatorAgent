@@ -40,6 +40,7 @@ pub(crate) async fn run(
     llm: &AiClient,
     user_prompt: &str,
     output_dir: &Path,
+    output_dir_is_indicator_directory: bool,
     debug_save_spec: bool,
     memory_admin: Option<&MemoryAdmin>,
     session: &SessionLogger,
@@ -59,6 +60,7 @@ pub(crate) async fn run(
         llm,
         user_prompt,
         output_dir,
+        output_dir_is_indicator_directory,
         debug_save_spec,
         memory_admin,
         session,
@@ -114,6 +116,7 @@ async fn run_pipeline(
     llm: &AiClient,
     user_prompt: &str,
     output_dir: &Path,
+    output_dir_is_indicator_directory: bool,
     debug_save_spec: bool,
     memory_admin: Option<&MemoryAdmin>,
     session: &SessionLogger,
@@ -150,6 +153,7 @@ async fn run_pipeline(
         user_prompt,
         &accepted_specification,
         output_dir,
+        output_dir_is_indicator_directory,
         debug_save_spec,
         memory_admin,
         session,
@@ -161,6 +165,7 @@ async fn run_pipeline(
         llm,
         user_prompt,
         output_dir,
+        output_dir_is_indicator_directory,
         context,
         memory_admin,
         session,
@@ -169,11 +174,13 @@ async fn run_pipeline(
     .await
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn prepare_build_context(
     llm: &AiClient,
     user_prompt: &str,
     accepted_specification: &str,
     output_dir: &Path,
+    output_dir_is_indicator_directory: bool,
     debug_save_spec: bool,
     memory_admin: Option<&MemoryAdmin>,
     session: &SessionLogger,
@@ -230,9 +237,12 @@ async fn prepare_build_context(
         }
     }
 
-    if let Some(path) =
+    let saved_spec = if output_dir_is_indicator_directory {
+        spec_builder::save_expanded_spec_directly_if_enabled(output_dir, &spec, debug_save_spec)?
+    } else {
         spec_builder::save_expanded_spec_if_enabled(output_dir, &spec, debug_save_spec)?
-    {
+    };
+    if let Some(path) = saved_spec {
         eprintln!(
             "specIndicator debug specification saved: {}",
             path.display()
@@ -277,10 +287,12 @@ async fn prepare_build_context(
     })
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn build_validate_and_save(
     llm: &AiClient,
     user_prompt: &str,
     output_dir: &Path,
+    output_dir_is_indicator_directory: bool,
     context: BuildContext,
     memory_admin: Option<&MemoryAdmin>,
     session: &SessionLogger,
@@ -324,15 +336,27 @@ async fn build_validate_and_save(
 
             // 5. Persist validated artifacts, then promote them to experience
             //    memory. A memory write failure does not invalidate the output.
-            let paths = spec_builder::save_artifacts(
-                output_dir,
-                &validated_spec.name,
-                &source,
-                &javascript,
-                &tests,
-                &package_json,
-                &index_html,
-            )?;
+            let paths = if output_dir_is_indicator_directory {
+                spec_builder::save_artifacts_directly(
+                    output_dir,
+                    &validated_spec.name,
+                    &source,
+                    &javascript,
+                    &tests,
+                    &package_json,
+                    &index_html,
+                )?
+            } else {
+                spec_builder::save_artifacts(
+                    output_dir,
+                    &validated_spec.name,
+                    &source,
+                    &javascript,
+                    &tests,
+                    &package_json,
+                    &index_html,
+                )?
+            };
 
             if let Some(memory_admin) = memory_admin
                 && let Err(error) = memory_admin

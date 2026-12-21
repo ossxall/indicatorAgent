@@ -25,6 +25,7 @@ export default defineConfig({
     proxy: {
       '/api': 'http://127.0.0.1:3001',
       '/generated_indicators': 'http://127.0.0.1:3001',
+      '/sessions': 'http://127.0.0.1:3001',
       '/open-charts': 'http://127.0.0.1:3001',
     },
   },
