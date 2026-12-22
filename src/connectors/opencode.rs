@@ -23,7 +23,11 @@ pub(super) struct Connector {
 }
 
 impl Connector {
-    pub(super) fn from_env(endpoint: Option<&str>, model: Option<&str>) -> Result<Self> {
+    pub(super) fn from_env(
+        endpoint: Option<&str>,
+        model: Option<&str>,
+        timeout: Duration,
+    ) -> Result<Self> {
         let api_key =
             env::var("OPENCODE_API_KEY").context("set OPENCODE_API_KEY to enable OpenCode")?;
         if api_key.trim().is_empty() {
@@ -31,7 +35,7 @@ impl Connector {
         }
 
         Ok(Self {
-            client: build_http_client()?,
+            client: build_http_client(timeout)?,
             endpoint: endpoint.map(str::to_owned).unwrap_or(env_string(
                 "INDICATOR_AGENT_OPENCODE_ENDPOINT",
                 DEFAULT_CHAT_ENDPOINT,
@@ -226,9 +230,9 @@ struct EmbeddingDatum {
     embedding: Vec<f32>,
 }
 
-fn build_http_client() -> Result<Client> {
+fn build_http_client(timeout: Duration) -> Result<Client> {
     Client::builder()
-        .timeout(Duration::from_secs(120))
+        .timeout(timeout)
         .no_proxy()
         .redirect(reqwest::redirect::Policy::none())
         .build()

@@ -20,14 +20,18 @@ pub(super) struct Connector {
 }
 
 impl Connector {
-    pub(super) fn from_env(endpoint: Option<&str>, model: Option<&str>) -> Result<Self> {
+    pub(super) fn from_env(
+        endpoint: Option<&str>,
+        model: Option<&str>,
+        timeout: Duration,
+    ) -> Result<Self> {
         let api_key = env::var("OPENROUTER_API_KEY")
             .context("set OPENROUTER_API_KEY to enable OpenRouter")?;
         if api_key.trim().is_empty() {
             bail!("OPENROUTER_API_KEY must not be empty");
         }
         let client = Client::builder()
-            .timeout(Duration::from_secs(120))
+            .timeout(timeout)
             .no_proxy()
             .redirect(reqwest::redirect::Policy::none())
             .build()

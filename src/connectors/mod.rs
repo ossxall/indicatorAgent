@@ -8,9 +8,13 @@ use anyhow::{Context, Result, bail};
 use reqwest::RequestBuilder;
 use serde::Serialize;
 use serde_json::Value;
-use std::{env, time::Instant};
+use std::{
+    env,
+    time::{Duration, Instant},
+};
 
 const MAX_RESPONSE_BYTES: usize = 1_048_576;
+const DEFAULT_CHAT_TIMEOUT_SECONDS: u64 = 300;
 const DEFAULT_MAX_OUTPUT_TOKENS: u32 = 8_192;
 const SPEC_INDICATOR_MAX_OUTPUT_TOKENS: u32 = 100_000;
 const BABEL_AGENT_MAX_OUTPUT_TOKENS: u32 = 100_000;
@@ -41,6 +45,22 @@ fn optional_env(name: &str) -> Result<Option<String>> {
         Err(env::VarError::NotPresent) => Ok(None),
         Err(error) => Err(error).with_context(|| format!("could not read {name}")),
     }
+}
+
+fn chat_timeout() -> Result<Duration> {
+    let seconds = match env::var("INDICATOR_AGENT_CHAT_TIMEOUT_SECONDS") {
+        Ok(value) => value
+            .parse::<u64>()
+            .context("INDICATOR_AGENT_CHAT_TIMEOUT_SECONDS must be a positive integer")?,
+        Err(env::VarError::NotPresent) => DEFAULT_CHAT_TIMEOUT_SECONDS,
+        Err(error) => {
+            return Err(error).context("could not read INDICATOR_AGENT_CHAT_TIMEOUT_SECONDS");
+        }
+    };
+    if seconds == 0 {
+        bail!("INDICATOR_AGENT_CHAT_TIMEOUT_SECONDS must be greater than zero");
+    }
+    Ok(Duration::from_secs(seconds))
 }
 
 #[derive(Clone)]
@@ -165,10 +185,12 @@ impl AiClient {
             "OpenCode" => ChatProvider::OpenCode(opencode::Connector::from_env(
                 endpoint.as_deref(),
                 Some(&model),
+                chat_timeout()?,
             )?),
             "OpenRouter" => ChatProvider::OpenRouter(openrouter::Connector::from_env(
                 endpoint.as_deref(),
                 Some(&model),
+                chat_timeout()?,
             )?),
             _ => unreachable!("configured_chat_provider_and_model validates the provider"),
         };
@@ -282,28 +304,31 @@ impl AiClient {
             max_tokens,
             reasoning_max_tokens,
         };
-        let mut response = self
-            .provider
-            .request(&request)
-            .send()
-            .await
-            .map_err(|error| {
-                let category = if error.is_timeout() {
-                    "timeout"
-                } else if error.is_connect() {
-                    "connection"
-                } else {
-                    "request"
-                };
-                eprintln!(
-                    "[indicator-agent] {provider_name} request failed: {phase} ({category}, {:.1}s)",
-                    started.elapsed().as_secs_f64()
-                );
-                anyhow::anyhow!(
-                    "connection to {provider_name} failed ({category}): {}",
-                    error.without_url()
-                )
-            })?;
+        let mut response = self.provider.request(&request).send().await;
+        if response.as_ref().is_err_and(reqwest::Error::is_timeout) {
+            eprintln!(
+                "[indicator-agent] {provider_name} request timed out before response headers: {phase}; retrying once"
+            );
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            response = self.provider.request(&request).send().await;
+        }
+        let mut response = response.map_err(|error| {
+            let category = if error.is_timeout() {
+                "timeout"
+            } else if error.is_connect() {
+                "connection"
+            } else {
+                "request"
+            };
+            eprintln!(
+                "[indicator-agent] {provider_name} request failed: {phase} ({category}, {:.1}s)",
+                started.elapsed().as_secs_f64()
+            );
+            anyhow::anyhow!(
+                "connection to {provider_name} failed ({category}): {}",
+                error.without_url()
+            )
+        })?;
         let status = response.status();
         if !status.is_success() {
             let diagnostic = describe_http_error_body(&mut response).await;

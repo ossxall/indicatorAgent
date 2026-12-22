@@ -27,6 +27,8 @@ export OPENCODE_API_KEY="..."
 # export INDICATOR_AGENT_ENDPOINT="https://opencode.ai/inference/openai/v1/chat/completions"
 # export INDICATOR_AGENT_OPENROUTER_ENDPOINT="https://openrouter.ai/api/v1/chat/completions"
 # export INDICATOR_AGENT_OPENROUTER_MODEL="deepseek/deepseek-v4.1-flash-1214"
+# Chat requests have a 300-second timeout by default and retry once on timeout:
+# export INDICATOR_AGENT_CHAT_TIMEOUT_SECONDS=300
 # To use OpenRouter, also set OPENROUTER_API_KEY and
 # INDICATOR_AGENT_PROVIDER=openrouter.
 # export INDICATOR_AGENT_OPENROUTER_MAX_OUTPUT_TOKENS=4096
@@ -192,6 +194,8 @@ rejects requests that do not ask for an indicator or lack a minimum
 specification. If the latest request is indicator source code rather than a
 natural-language request, `BabelAgent` translates it into Python twice in
 sequential calls and provides both translations as context to `specIndicator`.
+If the second request fails, it reuses the first translation so a timeout in
+that supplemental request does not abort indicator generation.
 `specIndicator` converts the request into a structured
 contract that uses one or more `O`, `H`, `L`, `C`, `V`, or `T` series, defines the
 output, and includes Zod schemas, inferred TypeScript types, and exactly three
