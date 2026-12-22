@@ -365,7 +365,8 @@ fn render_index_html(spec: &IndicatorSpec, style: VisualStyle) -> String {
         const volume = times.map((_, index) =>
           500 + 250 * (1 + Math.sin(index / 11)) + (index % 13) * 7,
         );
-        const availableInputs = {{ O: open, H: high, L: low, C: close, V: volume, T: times }};
+        const inputTimes = times.map((time) => time * 1000);
+        const availableInputs = {{ O: open, H: high, L: low, C: close, V: volume, T: inputTimes }};
         const input = Object.fromEntries(
           SPEC.inputs.map((field) => [field, availableInputs[field]]),
         );
@@ -517,6 +518,9 @@ mod tests {
         assert!(!html.contains(".ts\""));
         assert!(!html.contains("\"baseValue\""));
         assert!(html.contains("calculate(input, options)"));
+        assert!(html.contains("const inputTimes = times.map((time) => time * 1000);"));
+        assert!(html.contains("T: inputTimes"));
+        assert!(html.contains("time: times[index]"));
         assert!(html.contains("SPEC.inputs.map"));
         assert!(html.contains("SPEC.parameters.map"));
         assert!(html.contains(r"Average for \u003cclose\u003e values"));

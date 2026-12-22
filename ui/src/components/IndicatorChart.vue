@@ -79,13 +79,14 @@ function createSyntheticInputs(
   const volume = times.map(
     (_, index) => 500 + 250 * (1 + Math.sin(index / 11)) + (index % 13) * 7,
   )
+  const inputTimes = times.map((time) => time * 1000)
   const availableInputs: Record<string, number[]> = {
     O: open,
     H: high,
     L: low,
     C: close,
     V: volume,
-    T: times,
+    T: inputTimes,
   }
   const input = Object.fromEntries(
     instructions.inputs.map((field) => [field, availableInputs[field]!]),
