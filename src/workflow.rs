@@ -3,6 +3,7 @@ use crate::{
     connectors::AiClient,
     session::SessionLogger,
     subagents::{
+        babel_agent,
         interpreter::{self, Interpretation},
         memory_admin::MemoryAdmin,
         spec_builder::{self, BuildResult},
@@ -36,7 +37,8 @@ struct BuildContext {
 }
 
 /// Runs the indicator workflow:
-/// Interpreter -> specIndicator -> memory -> specBuilder -> visualBuilder -> save.
+/// Interpreter -> optional BabelAgent -> specIndicator -> memory -> specBuilder
+/// -> visualBuilder -> save.
 pub(crate) async fn run(
     llm: &AiClient,
     user_prompt: &str,
@@ -134,7 +136,7 @@ async fn run_pipeline(
 
     // 1. Reject unrelated or underspecified requests before doing generation.
     eprintln!("[indicator-agent] master dispatching to Interpreter");
-    let resolved_brief = match interpreter::interpret(
+    let (mut resolved_brief, indicator_code) = match interpreter::interpret(
         llm,
         user_prompt,
         conversation_context,
@@ -150,8 +152,24 @@ async fn run_pipeline(
             );
             return Ok(RunOutcome::Rejected { reason });
         }
-        Interpretation::Accept { resolved_brief } => resolved_brief,
+        Interpretation::Accept {
+            resolved_brief,
+            indicator_code,
+        } => (resolved_brief, indicator_code),
     };
+    if indicator_code {
+        eprintln!(
+            "[indicator-agent] Interpreter identified indicator source code; master dispatching to BabelAgent"
+        );
+        let translations =
+            babel_agent::translate_twice(llm, user_prompt, &resolved_brief, session).await?;
+        resolved_brief.push_str(&format!(
+            "\n\nBabelAgent Python translations (supplemental context; preserve the indicator requirements above):\n\
+             \nTranslation 1:\n```python\n{}\n```\n\
+             \nTranslation 2:\n```python\n{}\n```",
+            translations.first, translations.second
+        ));
+    }
     eprintln!(
         "[indicator-agent] Interpreter accepted (resolved brief={} characters); dispatching to specIndicator",
         resolved_brief.chars().count()

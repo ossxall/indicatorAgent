@@ -186,10 +186,13 @@ You can also enter the prompt through standard input:
 cargo run
 ```
 
-The `master` coordinates the `Interpreter`, `specIndicator`, `memory_admin`, and
-`specBuilder` subagents, each in its own directory under `src/subagents/`.
-`Interpreter` rejects requests that do not ask for an indicator or lack a
-minimum specification. `specIndicator` converts the request into a structured
+The `master` coordinates the `Interpreter`, `BabelAgent`, `specIndicator`,
+`memory_admin`, and `specBuilder` subagents under `src/subagents/`. `Interpreter`
+rejects requests that do not ask for an indicator or lack a minimum
+specification. If the latest request is indicator source code rather than a
+natural-language request, `BabelAgent` translates it into Python twice in
+sequential calls and provides both translations as context to `specIndicator`.
+`specIndicator` converts the request into a structured
 contract that uses one or more `O`, `H`, `L`, `C`, `V`, or `T` series, defines the
 output, and includes Zod schemas, inferred TypeScript types, and exactly three
 `fc.property(...)` properties with explicit code. `specBuilder` copies these

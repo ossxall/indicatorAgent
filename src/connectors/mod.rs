@@ -13,6 +13,7 @@ use std::{env, time::Instant};
 const MAX_RESPONSE_BYTES: usize = 1_048_576;
 const DEFAULT_MAX_OUTPUT_TOKENS: u32 = 8_192;
 const SPEC_INDICATOR_MAX_OUTPUT_TOKENS: u32 = 100_000;
+const BABEL_AGENT_MAX_OUTPUT_TOKENS: u32 = 100_000;
 const DEFAULT_REASONING_MAX_TOKENS: u32 = 4_096;
 const RETRY_REASONING_MAX_TOKENS: u32 = 1_024;
 const SPEC_INDICATOR_REASONING_MAX_TOKENS: u32 = 8_192;
@@ -513,6 +514,8 @@ fn reasoning_budget(phase: &str) -> u32 {
 fn max_output_budget(phase: &str) -> u32 {
     if phase.starts_with("specIndicator") {
         SPEC_INDICATOR_MAX_OUTPUT_TOKENS
+    } else if phase.starts_with("BabelAgent") {
+        BABEL_AGENT_MAX_OUTPUT_TOKENS
     } else {
         DEFAULT_MAX_OUTPUT_TOKENS
     }
@@ -722,6 +725,12 @@ mod tests {
         assert_eq!(max_output_budget("specIndicator"), 100_000);
         assert_eq!(max_output_budget("specIndicator/retry"), 100_000);
         assert_eq!(max_output_budget("specBuilder/code"), 8_192);
+    }
+
+    #[test]
+    fn babel_agent_translations_use_a_100k_output_budget() {
+        assert_eq!(max_output_budget("BabelAgent/translation-1"), 100_000);
+        assert_eq!(max_output_budget("BabelAgent/translation-2"), 100_000);
     }
 
     #[test]
