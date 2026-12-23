@@ -17,5 +17,4 @@ serde_yaml_ng = "0.10"
 sha2 = "0.10"
 tempfile = "3"
 tokio = { version = "1", features = ["fs", "io-util", "macros", "net", "process", "rt-multi-thread", "time"] }
-tower-http = { version = "0.6", features = ["cors", "fs"] }
 

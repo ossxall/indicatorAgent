@@ -24,12 +24,6 @@ precise contract for a TypeScript indicator. Return valid JSON only:
   },
   "algorithm":["ordered, unambiguous implementation steps"],
   "output":{"name":"...","type":"(number | null)[]","alignment":"same_length_as_first_input","warmup":"null values until enough samples exist"},
-  "visual_specification":{
-    "series_style":"line|step|dots|bars|area",
-    "value_range":"mathematical range or behavior of the output values",
-    "reference_levels":["meaningful numeric levels or boundaries, if any"],
-    "rationale":"why this presentation fits the indicator's mathematical properties"
-  },
   "edge_cases":["..."],
   "properties_to_test":[
     {"description":"output length matches the primary input","code":"fc.property(fc.array(fc.double({ min: 0, max: 10000, noNaN: true, noDefaultInfinity: true }), { maxLength: 100 }), (C) => calculate({ C }).length === C.length)"},
@@ -39,7 +33,7 @@ precise contract for a TypeScript indicator. Return valid JSON only:
 }
 Rules:
 - Treat the Interpreter's resolved brief as authoritative for user intent,
-  explicit changes, constraints, and visualization preferences. Do not add
+  explicit changes, constraints, and calculation requirements. Do not add
   unrelated behavior or parameters.
   If an essential detail is unspecified, use the most direct conventional
   interpretation and briefly state the assumption.
@@ -56,14 +50,6 @@ Rules:
   for semantics this contract cannot represent, such as a required secondary
   symbol/timeframe from `request.security` or strategy orders.
 - Use only the indicator requirements from the resolved brief for this contract.
-  Visualization preferences are for visualBuilder and must not change the
-  calculation. Include a
-  `visual_specification` based on the output's mathematical properties: choose a
-  suitable series style, describe its range (including meaningful bounds or
-  whether it is unbounded), list relevant reference levels when they exist, and
-  explain the choice briefly. Do not invent bounds or levels. Treat this as a
-  properties-based recommendation; explicit user visualization preferences are
-  still authoritative when choosing the final appearance.
 - Use only the necessary inputs from O, H, L, C, V, T, without duplicates. All
   are readonly series of equal length; identify the primary series.
 - Include only requested or essential parameters. Each must have type `integer`
@@ -121,18 +107,8 @@ pub(crate) struct IndicatorSpec {
     pub(crate) typescript_types: TypeScriptTypes,
     pub(crate) algorithm: Vec<String>,
     pub(crate) output: OutputSpec,
-    pub(crate) visual_specification: VisualSpecification,
     pub(crate) edge_cases: Vec<String>,
     pub(crate) properties_to_test: Vec<TestProperty>,
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct VisualSpecification {
-    pub(crate) series_style: String,
-    pub(crate) value_range: String,
-    pub(crate) reference_levels: Vec<String>,
-    pub(crate) rationale: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -324,19 +300,6 @@ pub(crate) fn validate(spec: &IndicatorSpec) -> Result<()> {
     if spec.summary.trim().is_empty() || spec.algorithm.is_empty() {
         bail!("the specification must describe the purpose and algorithm");
     }
-    if !matches!(
-        spec.visual_specification.series_style.as_str(),
-        "line" | "step" | "dots" | "bars" | "area"
-    ) || spec.visual_specification.value_range.trim().is_empty()
-        || spec.visual_specification.rationale.trim().is_empty()
-        || spec
-            .visual_specification
-            .reference_levels
-            .iter()
-            .any(|level| level.trim().is_empty())
-    {
-        bail!("the visual specification must describe a supported style and its rationale");
-    }
     if spec.inputs.is_empty() {
         bail!("the indicator must use at least one O/H/L/C/V/T input");
     }
@@ -522,12 +485,6 @@ mod tests {
                 alignment: "same_length_as_first_input".into(),
                 warmup: "null until ready".into(),
             },
-            visual_specification: VisualSpecification {
-                series_style: "line".into(),
-                value_range: "unbounded average of the close series".into(),
-                reference_levels: vec![],
-                rationale: "A line shows the continuous moving-average trend.".into(),
-            },
             edge_cases: vec!["empty input".into()],
             properties_to_test: vec![
                 TestProperty {
@@ -583,8 +540,6 @@ mod tests {
         assert!(SYSTEM_PROMPT.contains("will insert and execute it literally"));
         assert!(SYSTEM_PROMPT.contains("zod_schemas"));
         assert!(SYSTEM_PROMPT.contains("typescript_types"));
-        assert!(SYSTEM_PROMPT.contains("visual_specification"));
-        assert!(SYSTEM_PROMPT.contains("Do not invent bounds or levels"));
         assert!(SYSTEM_PROMPT.contains("check the module using strict"));
         assert!(SYSTEM_PROMPT.contains("exactly three objects"));
         assert!(SYSTEM_PROMPT.contains("return null for that sample"));
@@ -637,17 +592,6 @@ mod tests {
     fn rejects_fractional_integer_parameters() {
         let mut spec = example_spec();
         spec.parameters[0].default = 1.5;
-        assert!(validate(&spec).is_err());
-    }
-
-    #[test]
-    fn rejects_invalid_visual_specifications() {
-        let mut spec = example_spec();
-        spec.visual_specification.series_style = "candlestick".into();
-        assert!(validate(&spec).is_err());
-
-        let mut spec = example_spec();
-        spec.visual_specification.reference_levels.push("  ".into());
         assert!(validate(&spec).is_err());
     }
 }

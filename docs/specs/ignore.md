@@ -41,12 +41,11 @@ statically import either dependency.
 - `compiler/index.ts` and `compiler/examples.ts` contain working visual-contract
   examples, including candles, lines, histograms, callbacks, colors, and markers.
 - The main agent pipeline currently generates a single-series `calculate(...)`
-  module. Its `visualBuilder` selects a style and creates a preview using
-  `createIndicatorSeries`; it does not generate a `ChartGenerator` contract.
+  module and does not generate a chart preview or a `ChartGenerator` contract.
 - `src/memory/precharged` currently indexes `.ts` files only. Retrieved
-  knowledge is supplied to `specBuilder`, not `visualBuilder`, and is explicitly
-  treated as an untrusted reference. A Markdown spec alone will therefore not
-  make the agent generate this contract.
+  knowledge is supplied to `specBuilder` and is explicitly treated as an
+  untrusted reference. A Markdown spec alone will therefore not make the agent
+  generate this contract.
 
 ## 3. Required Generated Module
 
@@ -204,8 +203,8 @@ as a backwards-compatible case during migration.
    preserve existing saved indicators and chats during migration.
 
 Do not merely add this Markdown file and expect retrieval to work: current
-precharged indexing ignores Markdown, and the current `visualBuilder` prompt
-only accepts a small style JSON object.
+precharged indexing ignores Markdown, and the current pipeline has no
+visual-contract generation stage.
 
 ## 9. Validation and Acceptance Criteria
 
@@ -239,7 +238,6 @@ An indicator is accepted only when all of the following pass:
 - Contract execution and document validation: `compiler/core/compiler.ts`
 - Current calculation contract and single-output limitation:
   `src/subagents/spec_indicator/mod.rs`
-- Current scalar-only visualization stage:
-  `src/subagents/visual_builder/mod.rs`
+- Current status: no generated visualization stage exists.
 - Current precharged knowledge retrieval:
   `src/subagents/memory_admin/mod.rs`

@@ -8,10 +8,9 @@ use crate::{
         memory_admin::MemoryAdmin,
         spec_builder::{self, BuildResult},
         spec_indicator::{self, IndicatorSpec},
-        visual_builder,
     },
 };
-use anyhow::{Context, Result};
+use anyhow::Result;
 use std::{path::Path, path::PathBuf, time::Instant};
 
 pub(crate) enum RunOutcome {
@@ -22,7 +21,6 @@ pub(crate) enum RunOutcome {
         source_path: PathBuf,
         javascript_path: PathBuf,
         test_path: PathBuf,
-        index_path: PathBuf,
         attempts: usize,
     },
 }
@@ -38,7 +36,7 @@ struct BuildContext {
 
 /// Runs the indicator workflow:
 /// Interpreter -> optional BabelAgent -> specIndicator -> memory -> specBuilder
-/// -> visualBuilder -> save.
+/// -> save.
 pub(crate) async fn run(
     llm: &AiClient,
     user_prompt: &str,
@@ -86,7 +84,6 @@ pub(crate) async fn run(
             source_path,
             javascript_path,
             test_path,
-            index_path,
             attempts,
         }) => session.record(
             "master",
@@ -95,11 +92,10 @@ pub(crate) async fn run(
             Some(started.elapsed()),
             Some(format!("attempts={attempts}")),
             Some(format!(
-                "source={}\njavascript={}\ntests={}\npreview={}",
+                "source={}\njavascript={}\ntests={}",
                 source_path.display(),
                 javascript_path.display(),
-                test_path.display(),
-                index_path.display()
+                test_path.display()
             )),
             None,
         ),
@@ -192,7 +188,6 @@ async fn run_pipeline(
     // 3. Generate and validate the implementation before creating output files.
     build_validate_and_save(
         llm,
-        &resolved_brief,
         output_dir,
         output_dir_is_indicator_directory,
         context,
@@ -238,9 +233,7 @@ async fn prepare_build_context(
                     "[indicator-agent] implementation_memory found a compatible successful implementation for {}",
                     spec.name
                 );
-                let visual_specification = spec.visual_specification.clone();
                 spec = implementation.spec;
-                spec.visual_specification = visual_specification;
                 reusable_source = Some(implementation.source);
                 reusable_tests = Some(implementation.tests);
             }
@@ -320,7 +313,6 @@ async fn prepare_build_context(
 #[allow(clippy::too_many_arguments)]
 async fn build_validate_and_save(
     llm: &AiClient,
-    resolved_brief: &str,
     output_dir: &Path,
     output_dir_is_indicator_directory: bool,
     context: BuildContext,
@@ -352,25 +344,7 @@ async fn build_validate_and_save(
             package_json,
             attempts,
         } => {
-            // 4. Preview generation is non-critical: visualBuilder supplies a
-            //    default style if the model call fails.
-            eprintln!(
-                "[indicator-agent] specBuilder passed after {attempts} attempt(s); dispatching to visualBuilder"
-            );
-            let visual_output =
-                visual_builder::build_index_html(llm, &validated_spec, resolved_brief, session)
-                    .await;
-            let visualization_json = format!(
-                "{}\n",
-                serde_json::to_string_pretty(&visual_output.instructions)
-                    .context("could not serialize visualization instructions")?
-            );
-            eprintln!(
-                "[indicator-agent] visualBuilder created index.html ({} characters); saving artifacts",
-                visual_output.index_html.chars().count()
-            );
-
-            // 5. Persist validated artifacts, then promote them to experience
+            // 4. Persist validated artifacts, then promote them to experience
             //    memory. A memory write failure does not invalidate the output.
             let paths = if output_dir_is_indicator_directory {
                 spec_builder::save_artifacts_directly(
@@ -380,8 +354,6 @@ async fn build_validate_and_save(
                     &javascript,
                     &tests,
                     &package_json,
-                    &visual_output.index_html,
-                    &visualization_json,
                 )?
             } else {
                 spec_builder::save_artifacts(
@@ -391,8 +363,6 @@ async fn build_validate_and_save(
                     &javascript,
                     &tests,
                     &package_json,
-                    &visual_output.index_html,
-                    &visualization_json,
                 )?
             };
 
@@ -416,18 +386,15 @@ async fn build_validate_and_save(
             }
 
             eprintln!(
-                "[indicator-agent] indicator artifacts saved and validated (code={}, tests={}, preview={}, visualization={}, total_elapsed={:.1}s)",
+                "[indicator-agent] indicator artifacts saved and validated (code={}, tests={}, total_elapsed={:.1}s)",
                 paths.source.display(),
                 paths.tests.display(),
-                paths.index.display(),
-                paths.visualization_instructions.display(),
                 started.elapsed().as_secs_f64()
             );
             Ok(RunOutcome::Created {
                 source_path: paths.source,
                 javascript_path: paths.javascript,
                 test_path: paths.tests,
-                index_path: paths.index,
                 attempts,
             })
         }

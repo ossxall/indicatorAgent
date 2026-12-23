@@ -306,7 +306,6 @@ async fn run(
             source_path,
             javascript_path,
             test_path,
-            index_path,
             attempts,
         } => {
             eprintln!(
@@ -317,7 +316,6 @@ async fn run(
             println!("Source:     {}", source_path.display());
             println!("JavaScript: {}", javascript_path.display());
             println!("Tests:      {}", test_path.display());
-            println!("Preview:    {}", index_path.display());
             println!("Attempts: {attempts}");
             println!("Session: {}", session.id());
             session.record(
@@ -327,11 +325,10 @@ async fn run(
                 Some(started.elapsed()),
                 Some(format!("attempts={attempts}")),
                 Some(format!(
-                    "Source: {}\nJavaScript: {}\nTests: {}\nPreview: {}",
+                    "Source: {}\nJavaScript: {}\nTests: {}",
                     source_path.display(),
                     javascript_path.display(),
-                    test_path.display(),
-                    index_path.display()
+                    test_path.display()
                 )),
                 None,
             );

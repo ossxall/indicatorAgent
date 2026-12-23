@@ -29,11 +29,10 @@ The reject_request action tells master not to run the remaining subagents: retur
 a brief reason in English that master can show the user and that explains what
 specification is missing. If accepted, resolved_brief must be a complete,
 concise summary of the active user requirements, including the calculation
-behavior, applicable constraints, and visualization preferences. Preserve
-unchanged requirements from earlier user turns and apply explicit updates from
-the latest user turn. Use clear sections named "Indicator requirements" and
-"Visualization preferences"; write "none specified" when there are no visual
-preferences. Tell master to continue to specIndicator for natural-language
+behavior and applicable calculation constraints. Preserve unchanged
+requirements from earlier user turns and apply explicit updates from the latest
+user turn. Use a clear section named "Indicator requirements". Tell master to
+continue to specIndicator for natural-language
 requests, or route through BabelAgent before specIndicator for indicator-code
 requests. Write both the rejection reason and resolved brief in English,
 regardless of the language used by the user. For accepted requests, also
@@ -235,7 +234,7 @@ mod tests {
     #[test]
     fn structured_actions_deserialize_as_master_directives() {
         let accept: InterpreterOutput = serde_json::from_str(
-            r#"{"action":"create_indicator","input_kind":"natural_language","resolved_brief":"Indicator requirements: 14-period RSI using C. Visualization preferences: none specified."}"#,
+            r#"{"action":"create_indicator","input_kind":"natural_language","resolved_brief":"Indicator requirements: 14-period RSI using C."}"#,
         )
         .unwrap();
         assert!(matches!(
@@ -245,7 +244,7 @@ mod tests {
         ));
 
         let code_input: InterpreterOutput = serde_json::from_str(
-            r#"{"action":"create_indicator","input_kind":"indicator_code","resolved_brief":"Indicator requirements: calculate a 14-period RSI using C. Visualization preferences: none specified."}"#,
+            r#"{"action":"create_indicator","input_kind":"indicator_code","resolved_brief":"Indicator requirements: calculate a 14-period RSI using C."}"#,
         )
         .unwrap();
         assert!(matches!(

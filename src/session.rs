@@ -391,14 +391,13 @@ mod tests {
     }
 
     #[test]
-    fn persists_session_logs_alongside_generated_indicator_artifacts() {
+    fn persists_session_logs_alongside_generated_indicator_code() {
         let root = tempfile::tempdir().unwrap();
         let session = SessionLogger::new();
         let session_id = session.id();
         let indicator_dir = session
             .prepare_indicator_output_dir_in(root.path())
             .unwrap();
-        fs::write(indicator_dir.join("index.html"), "<html>preview</html>").unwrap();
         fs::write(
             indicator_dir.join("rsi.js"),
             "export const calculate = () => [];",
@@ -416,10 +415,6 @@ mod tests {
             fs::read_to_string(session_dir.join("session.json"))
                 .unwrap()
                 .contains("\"session_id\"")
-        );
-        assert_eq!(
-            fs::read_to_string(session_dir.join("indicator/index.html")).unwrap(),
-            "<html>preview</html>"
         );
         assert_eq!(
             fs::read_to_string(session_dir.join("indicator/rsi.js")).unwrap(),

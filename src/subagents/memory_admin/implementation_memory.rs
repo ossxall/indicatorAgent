@@ -542,12 +542,6 @@ mod tests {
         original.algorithm[0] = "calculate a different formula".to_owned();
         let changed_contract = contract_fingerprint(&original).unwrap();
         assert_ne!(first, changed_contract);
-
-        original = test_spec();
-        let same_calculation = contract_fingerprint(&original).unwrap();
-        original.visual_specification.series_style = "dots".to_owned();
-        let visual_only_change = contract_fingerprint(&original).unwrap();
-        assert_eq!(same_calculation, visual_only_change);
     }
 
     #[test]
@@ -638,12 +632,6 @@ mod tests {
                 output_type: "(number | null)[]".to_owned(),
                 alignment: "same_length_as_first_input".to_owned(),
                 warmup: "null until ready".to_owned(),
-            },
-            visual_specification: crate::subagents::spec_indicator::VisualSpecification {
-                series_style: "line".to_owned(),
-                value_range: "bounded from 0 to 100".to_owned(),
-                reference_levels: vec!["30".to_owned(), "70".to_owned()],
-                rationale: "A line highlights oscillator movement and thresholds.".to_owned(),
             },
             edge_cases: vec!["empty input".to_owned()],
             properties_to_test: (0..3)

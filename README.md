@@ -108,10 +108,7 @@ hashes, and validation metadata; it does not retain the original prompt or full
 sessions. JavaScript is recompiled. A failure in this memory does not prevent
 indicator generation or affect `knowledge`.
 
-Explicit visual preferences are applied separately from the calculation
-contract: for example, “green color” keeps compatible RSI TypeScript and changes
-the preview color. `data/implementation_memory.lancedb/` is also excluded from
-Git.
+`data/implementation_memory.lancedb/` is also excluded from Git.
 With `INDICATOR_AGENT_DEBUG_SAVE_SPEC=true`, `master` saves the expanded
 specification as `spec.json` in the indicator directory immediately after
 generating it. The default is `false`; enabling it does not change validation or
@@ -169,12 +166,9 @@ npm --prefix ui run dev
 ```
 
 Open `http://127.0.0.1:5173`. Chat requests run through the agent API on port
-`3001`; after validation, the API returns the session preview URL at
-`/sessions/<session_id>/indicator`, and the conversation displays that preview in
-an iframe. For chat requests, the agent writes the generated indicator artifacts
+`3001`. For chat requests, the agent writes the generated indicator artifacts
 directly to `sessions/<session_id>/indicator` (without installed dependencies).
-The API serves only preview assets from each session directory; session logs
-remain private. The UI proxies session previews and chart assets to the API.
+The API serves session timelines but does not expose session JSON.
 
 ## Usage
 
@@ -213,28 +207,9 @@ Indicators must export `calculate(input)` and return a series of numbers or
 `sessions/indicator/` by default (or in the directory configured by
 `INDICATOR_AGENT_OUTPUT_DIR`). Each indicator is stored in its own folder with
 the TypeScript source, compiled JavaScript, tests, a `package.json`, and a
-preview `index.html`. After `specBuilder`, `visualBuilder` creates the page and
-configures a scalar-series visualization with `open-charts`, using aligned
-synthetic OHLCV data and an independent panel/scale for indicators with
-different ranges. The current `specBuilder` output is `(number | null)[]`.
-
-For chat requests, `visualBuilder` also writes a versioned
-`visualization.json` contract containing the validated indicator metadata,
-module name, visual style, and `open-charts` panel/sample instructions. The chat
-API returns this contract to `/ui`, which calculates the generated indicator
-module and renders it with `open-charts` directly in the conversation. The
-existing generated HTML preview remains available as a separate link and as a
-fallback for older saved chats.
-
-To view the generated page, install the `open-charts` dependencies once and
-start its local server:
-
-```sh
-npm --prefix sessions/indicator/<slug> install --ignore-scripts
-npm --prefix open-charts install
-npm --prefix open-charts run preview:generated
-# Open http://127.0.0.1:5174/generated_indicators/<slug>/index.html
-```
+`tsconfig.json`. The agent saves validated code and tests only; it does not
+generate a chart preview. The current `specBuilder` output is
+`(number | null)[]`.
 
 To rerun the tests from the indicator directory:
 
