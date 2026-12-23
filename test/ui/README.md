@@ -29,6 +29,35 @@ See [Vite Configuration Reference](https://vite.dev/config/).
 npm install
 ```
 
+### Run the compiler and UI
+
+Start the compiler server in one terminal:
+
+```sh
+cd test/compiler
+npm install
+npm start
+```
+
+Then start the UI in another terminal:
+
+```sh
+cd test/ui
+npm install
+npm run dev
+```
+
+The compiler serves the code between the contract markers in
+`test/compiler/index.ts`. A contract must export `run({ ohlcvData,
+ChartGenerator })` and return the result of `chart.build()`.
+
+Run the compiler tests with:
+
+```sh
+cd test/compiler
+npm test
+```
+
 ### Compile and Hot-Reload for Development
 
 ```sh
