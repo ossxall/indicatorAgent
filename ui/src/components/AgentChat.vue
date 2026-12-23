@@ -60,7 +60,12 @@ function submitMessage(): void {
         @submit="submitMessage"
       >
         <template #footer>
-          <UChatPromptSubmit color="neutral" size="sm" :disabled="!input.trim()" />
+          <UChatPromptSubmit
+            class="agent-chat-submit"
+            color="neutral"
+            size="sm"
+            :disabled="!input.trim()"
+          />
         </template>
       </UChatPrompt>
     </div>
@@ -149,6 +154,10 @@ function submitMessage(): void {
   flex: 0 0 auto;
   border: 1px solid var(--border-subtle);
   background: var(--workspace-background);
+}
+
+.agent-chat-submit {
+  margin-inline-start: auto;
 }
 
 .agent-chat-prompt:focus-within {
