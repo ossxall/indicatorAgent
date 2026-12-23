@@ -75,8 +75,8 @@ onBeforeUnmount(() => client?.destroy())
 
 .panel-header {
   display: flex;
-  height: 48px;
-  flex: 0 0 48px;
+  height: var(--panel-header-height);
+  flex: 0 0 var(--panel-header-height);
   align-items: center;
   padding: 0 20px;
   border-bottom: 1px solid var(--border-subtle);

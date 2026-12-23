@@ -9,8 +9,7 @@ import vueDevTools from 'vite-plugin-vue-devtools'
 export default defineConfig({
   plugins: [
     vue(),
-    ui({ router: false }),
-    vueDevTools(),
+    ui({ router: false })
   ],
   server: {
     proxy: {

@@ -63,7 +63,7 @@ function submitMessage(): void {
           <UChatPromptSubmit
             class="agent-chat-submit"
             color="neutral"
-            size="sm"
+            size="xs"
             :disabled="!input.trim()"
           />
         </template>
@@ -84,8 +84,8 @@ function submitMessage(): void {
 
 .agent-chat-header {
   display: flex;
-  min-height: 40px;
-  flex: 0 0 40px;
+  height: var(--panel-header-height);
+  flex: 0 0 var(--panel-header-height);
   align-items: center;
   justify-content: space-between;
   padding: 0 16px;

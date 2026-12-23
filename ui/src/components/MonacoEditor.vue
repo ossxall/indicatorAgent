@@ -89,17 +89,16 @@ onBeforeUnmount(() => {
     <header class="panel-header">
       <span class="file-indicator" aria-hidden="true"></span>
       <h1>Editor</h1>
-      <span class="file-name">index.ts</span>
       <UButton
-        size="sm"
+        icon="i-lucide-play"
+        size="xs"
         color="neutral"
         variant="solid"
+        aria-label="Run contract"
         :loading="isCompiling"
         :disabled="!canCompile || isCompiling"
         @click="emit('compile')"
-      >
-        Run contract
-      </UButton>
+      />
     </header>
     <div ref="editorElement" class="editor-surface"></div>
     <footer
@@ -131,8 +130,8 @@ onBeforeUnmount(() => {
 
 .panel-header {
   display: flex;
-  height: 48px;
-  flex: 0 0 48px;
+  height: var(--panel-header-height);
+  flex: 0 0 var(--panel-header-height);
   align-items: center;
   gap: 10px;
   padding: 0 18px;
@@ -148,7 +147,7 @@ onBeforeUnmount(() => {
 }
 
 .panel-header :deep(button) {
-  margin-left: 8px;
+  margin-left: auto;
 }
 
 .file-indicator {
@@ -157,12 +156,6 @@ onBeforeUnmount(() => {
   border-radius: 50%;
   background: var(--accent);
   box-shadow: 0 0 8px rgb(196 199 204 / 28%);
-}
-
-.file-name {
-  margin-left: auto;
-  color: var(--text-muted);
-  font-size: 12px;
 }
 
 .editor-surface {
