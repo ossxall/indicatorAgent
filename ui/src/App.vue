@@ -4,13 +4,24 @@ import EditorWorkspace from './components/EditorWorkspace.vue'
 
 <template>
   <UApp>
-    <main class="app-shell">
+    <main class="app-shell dark">
       <EditorWorkspace />
     </main>
   </UApp>
 </template>
 
 <style>
+:root {
+  color-scheme: dark;
+  --app-background: #090a0b;
+  --workspace-background: #111214;
+  --surface-raised: #17191d;
+  --border-subtle: #2b2e33;
+  --text-primary: #e7e8ea;
+  --text-muted: #9b9ea3;
+  --accent: #c4c7cc;
+}
+
 * {
   box-sizing: border-box;
 }
@@ -26,22 +37,17 @@ body,
 
 body {
   min-height: 100vh;
-  background: #f3f5f9;
-  color: #172033;
+  background: var(--app-background);
+  color: var(--text-primary);
   font-family:
     Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
 }
 
 .app-shell {
   display: grid;
-  min-height: 100vh;
-  place-items: center;
-  padding: 24px;
-}
-
-@media (max-width: 760px) {
-  .app-shell {
-    padding: 20px;
-  }
+  min-height: 100dvh;
+  place-items: stretch;
+  padding: 0;
+  background: var(--app-background);
 }
 </style>

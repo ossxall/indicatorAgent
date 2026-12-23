@@ -66,7 +66,7 @@ onBeforeUnmount(() => client?.destroy())
   min-width: 0;
   min-height: 0;
   flex-direction: column;
-  background: #fff;
+  background: var(--workspace-background);
 }
 
 .panel-header {
@@ -75,13 +75,13 @@ onBeforeUnmount(() => client?.destroy())
   flex: 0 0 48px;
   align-items: center;
   padding: 0 20px;
-  border-bottom: 1px solid #e8ebf1;
-  background: #fbfcfe;
+  border-bottom: 1px solid var(--border-subtle);
+  background: var(--surface-raised);
 }
 
 .panel-header h2 {
   margin: 0;
-  color: #485267;
+  color: var(--text-primary);
   font-size: 13px;
   font-weight: 600;
 }
@@ -93,6 +93,7 @@ onBeforeUnmount(() => client?.destroy())
   overflow: auto;
   min-height: 0;
   flex: 1;
+  background: var(--workspace-background);
 }
 
 .preview-surface :deep(.chart-client__chart) {
@@ -111,12 +112,12 @@ onBeforeUnmount(() => client?.destroy())
 .preview-placeholder {
   align-self: center;
   margin: 0 auto;
-  color: #7a8497;
+  color: var(--text-muted);
   font-size: 13px;
 }
 
 .preview-error {
-  color: #b42318;
+  color: #ff929b;
 }
 
 @media (max-width: 760px) {

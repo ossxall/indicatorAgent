@@ -92,16 +92,16 @@ function errorMessage(error: unknown): string {
 .workspace {
   display: grid;
   width: 100%;
-  height: calc(100dvh - 48px);
-  min-height: 480px;
+  height: 100dvh;
+  min-height: 0;
   grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
   overflow: hidden;
-  border: 1px solid #dce1ea;
-  border-radius: 14px;
-  background: #fff;
+  border: 1px solid var(--border-subtle);
+  border-radius: 0;
+  background: var(--workspace-background);
   box-shadow:
-    0 24px 60px rgb(27 39 61 / 8%),
-    0 2px 8px rgb(27 39 61 / 4%);
+    0 24px 60px rgb(0 0 0 / 24%),
+    0 2px 8px rgb(0 0 0 / 16%);
 }
 
 @media (max-width: 760px) {

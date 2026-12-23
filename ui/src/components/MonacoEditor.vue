@@ -29,10 +29,34 @@ self.MonacoEnvironment = {
 onMounted(() => {
   if (!editorElement.value) return
 
+  monaco.editor.defineTheme('indicator-matte-dark', {
+    base: 'vs-dark',
+    inherit: true,
+    rules: [],
+    colors: {
+      'editor.background': '#111214',
+      'editor.foreground': '#e7e8ea',
+      'editorCursor.foreground': '#d4d6da',
+      'editor.lineHighlightBackground': '#191b1f',
+      'editor.selectionBackground': '#3a3d43',
+      'editor.inactiveSelectionBackground': '#2b2e33',
+      'editorLineNumber.foreground': '#777b82',
+      'editorLineNumber.activeForeground': '#d0d2d6',
+      'editorGutter.background': '#111214',
+      'editorIndentGuide.background1': '#2b2e33',
+      'editorIndentGuide.activeBackground1': '#555a62',
+      'editorWidget.background': '#17191d',
+      'editorWidget.border': '#2b2e33',
+      'scrollbarSlider.background': '#666a7266',
+      'scrollbarSlider.hoverBackground': '#858a9366',
+      'scrollbarSlider.activeBackground': '#a0a5ae66',
+    },
+  })
+
   editor = monaco.editor.create(editorElement.value, {
     value: props.modelValue,
     language: 'typescript',
-    theme: 'vs-dark',
+    theme: 'indicator-matte-dark',
     automaticLayout: true,
     minimap: { enabled: false },
     fontSize: 14,
@@ -68,6 +92,8 @@ onBeforeUnmount(() => {
       <span class="file-name">index.ts</span>
       <UButton
         size="sm"
+        color="neutral"
+        variant="solid"
         :loading="isCompiling"
         :disabled="!canCompile || isCompiling"
         @click="emit('compile')"
@@ -99,8 +125,8 @@ onBeforeUnmount(() => {
   min-width: 0;
   min-height: 0;
   flex-direction: column;
-  border-right: 1px solid #dce1ea;
-  background: #1e1e1e;
+  border-right: 1px solid var(--border-subtle);
+  background: var(--workspace-background);
 }
 
 .panel-header {
@@ -110,9 +136,9 @@ onBeforeUnmount(() => {
   align-items: center;
   gap: 10px;
   padding: 0 18px;
-  border-bottom: 1px solid #343434;
-  background: #252526;
-  color: #e6e6e6;
+  border-bottom: 1px solid var(--border-subtle);
+  background: var(--surface-raised);
+  color: var(--text-primary);
 }
 
 .panel-header h1 {
@@ -129,12 +155,13 @@ onBeforeUnmount(() => {
   width: 8px;
   height: 8px;
   border-radius: 50%;
-  background: #e7bd53;
+  background: var(--accent);
+  box-shadow: 0 0 8px rgb(196 199 204 / 28%);
 }
 
 .file-name {
   margin-left: auto;
-  color: #a7a7a7;
+  color: var(--text-muted);
   font-size: 12px;
 }
 
@@ -148,9 +175,9 @@ onBeforeUnmount(() => {
   max-height: 120px;
   overflow: auto;
   padding: 8px 14px;
-  border-top: 1px solid #343434;
-  background: #252526;
-  color: #b7d7a8;
+  border-top: 1px solid var(--border-subtle);
+  background: var(--surface-raised);
+  color: #91d4bd;
   font-size: 12px;
 }
 
@@ -164,14 +191,14 @@ onBeforeUnmount(() => {
 }
 
 .editor-status--error {
-  color: #ff9a9a;
+  color: #ff929b;
 }
 
 @media (max-width: 760px) {
   .editor-panel {
     min-height: 440px;
     border-right: 0;
-    border-bottom: 1px solid #dce1ea;
+    border-bottom: 1px solid var(--border-subtle);
   }
 }
 </style>
