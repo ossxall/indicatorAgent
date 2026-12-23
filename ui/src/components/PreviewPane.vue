@@ -49,13 +49,16 @@ onBeforeUnmount(() => client?.destroy())
     <header class="panel-header">
       <h2>Preview</h2>
     </header>
-    <div ref="previewElement" class="preview-surface">
-      <p v-if="renderError" class="preview-placeholder preview-error" role="alert">
-        Preview failed: {{ renderError }}
-      </p>
-      <p v-else-if="!document" class="preview-placeholder">
-        Run the contract to see its chart output.
-      </p>
+    <div class="preview-content">
+      <div ref="previewElement" class="preview-surface">
+        <p v-if="renderError" class="preview-placeholder preview-error" role="alert">
+          Preview failed: {{ renderError }}
+        </p>
+        <p v-else-if="!document" class="preview-placeholder">
+          Run the contract to see its chart output.
+        </p>
+      </div>
+      <div class="preview-empty-surface" aria-hidden="true"></div>
     </div>
   </section>
 </template>
@@ -86,13 +89,25 @@ onBeforeUnmount(() => client?.destroy())
   font-weight: 600;
 }
 
+.preview-content {
+  display: grid;
+  min-height: 0;
+  flex: 1;
+  grid-template-rows: minmax(0, 1fr) minmax(0, 1fr);
+}
+
 .preview-surface {
   position: relative;
   display: flex;
   flex-direction: column;
   overflow: auto;
   min-height: 0;
-  flex: 1;
+  background: var(--workspace-background);
+}
+
+.preview-empty-surface {
+  min-height: 0;
+  border-top: 1px solid var(--border-subtle);
   background: var(--workspace-background);
 }
 
