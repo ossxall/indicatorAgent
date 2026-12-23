@@ -2,6 +2,7 @@
 import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { ChartClient } from 'open-charts/client'
 import type { ChartDocument } from 'open-charts/generator'
+import AgentChat from './AgentChat.vue'
 
 const props = defineProps<{
   document: ChartDocument | null
@@ -58,7 +59,7 @@ onBeforeUnmount(() => client?.destroy())
           Run the contract to see its chart output.
         </p>
       </div>
-      <div class="preview-empty-surface" aria-hidden="true"></div>
+      <AgentChat class="preview-chat-surface" />
     </div>
   </section>
 </template>
@@ -105,7 +106,7 @@ onBeforeUnmount(() => client?.destroy())
   background: var(--workspace-background);
 }
 
-.preview-empty-surface {
+.preview-chat-surface {
   min-height: 0;
   border-top: 1px solid var(--border-subtle);
   background: var(--workspace-background);
