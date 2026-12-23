@@ -46,19 +46,21 @@ onBeforeUnmount(() => client?.destroy())
 </script>
 
 <template>
-  <section class="preview-panel" aria-label="Preview">
-    <header class="panel-header">
-      <h2>Preview</h2>
-    </header>
+  <section class="preview-panel" aria-label="Preview and AI chat">
     <div class="preview-content">
-      <div ref="previewElement" class="preview-surface">
-        <p v-if="renderError" class="preview-placeholder preview-error" role="alert">
-          Preview failed: {{ renderError }}
-        </p>
-        <p v-else-if="!document" class="preview-placeholder">
-          Run the contract to see its chart output.
-        </p>
-      </div>
+      <section class="preview-section" aria-label="Chart preview">
+        <header class="panel-header">
+          <h2>Preview</h2>
+        </header>
+        <div ref="previewElement" class="preview-surface">
+          <p v-if="renderError" class="preview-placeholder preview-error" role="alert">
+            Preview failed: {{ renderError }}
+          </p>
+          <p v-else-if="!document" class="preview-placeholder">
+            Run the contract to see its chart output.
+          </p>
+        </div>
+      </section>
       <AgentChat class="preview-chat-surface" />
     </div>
   </section>
@@ -97,12 +99,20 @@ onBeforeUnmount(() => client?.destroy())
   grid-template-rows: minmax(0, 1fr) minmax(0, 1fr);
 }
 
+.preview-section {
+  display: flex;
+  min-width: 0;
+  min-height: 0;
+  flex-direction: column;
+}
+
 .preview-surface {
   position: relative;
   display: flex;
+  min-height: 0;
+  flex: 1;
   flex-direction: column;
   overflow: auto;
-  min-height: 0;
   background: var(--workspace-background);
 }
 
