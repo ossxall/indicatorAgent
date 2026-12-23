@@ -127,7 +127,7 @@ onBeforeUnmount(() => client?.destroy())
 
 .preview-placeholder {
   align-self: center;
-  margin: 0 auto;
+  margin: auto;
   color: var(--text-muted);
   font-size: 13px;
 }
