@@ -4,19 +4,19 @@
   "description": "",
   "main": "index.js",
   "scripts": {
-    "prestart": "npm --prefix ../.. run build",
-    "pretest": "npm --prefix ../.. run build",
+    "prestart": "npm --prefix ../open-charts run build",
+    "pretest": "npm --prefix ../open-charts run build",
     "start": "tsx server.ts",
     "test": "npm --prefix ../.. test -- test/compiler/core/compiler.test.ts",
     "type-check": "tsc --noEmit",
-    "previews": "npm --prefix ../.. run build && tsx ../primitive-previews/generate.ts"
+    "previews": "npm --prefix ../open-charts run build && tsx ../primitive-previews/generate.ts"
   },
   "keywords": [],
   "author": "",
   "license": "ISC",
   "type": "module",
   "dependencies": {
-    "open-charts": "file:../..",
+    "open-charts": "file:../open-charts",
     "tsx": "^4.20.6",
     "typescript": "^5.9.0",
     "zod": "^4.6.7"
