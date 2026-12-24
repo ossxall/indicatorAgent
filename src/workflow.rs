@@ -20,6 +20,7 @@ pub(crate) enum RunOutcome {
     Created {
         source_path: PathBuf,
         javascript_path: PathBuf,
+        contract_path: PathBuf,
         test_path: PathBuf,
         attempts: usize,
     },
@@ -83,6 +84,7 @@ pub(crate) async fn run(
         Ok(RunOutcome::Created {
             source_path,
             javascript_path,
+            contract_path,
             test_path,
             attempts,
         }) => session.record(
@@ -92,9 +94,10 @@ pub(crate) async fn run(
             Some(started.elapsed()),
             Some(format!("attempts={attempts}")),
             Some(format!(
-                "source={}\njavascript={}\ntests={}",
+                "source={}\njavascript={}\ncontract={}\ntests={}",
                 source_path.display(),
                 javascript_path.display(),
+                contract_path.display(),
                 test_path.display()
             )),
             None,
@@ -220,10 +223,11 @@ async fn prepare_build_context(
 ) -> Result<BuildContext> {
     let mut spec = spec_indicator::expand(llm, user_prompt, resolved_brief, session).await?;
     eprintln!(
-        "[indicator-agent] specIndicator produced {} ({} inputs, {} parameters, {} algorithm steps, {} edge cases, {} test properties)",
+        "[indicator-agent] specIndicator produced {} ({} inputs, {} parameters, {} visual primitives, {} algorithm steps, {} edge cases, {} test properties)",
         spec.name,
         spec.inputs.len(),
         spec.parameters.len(),
+        spec.visualization.len(),
         spec.algorithm.len(),
         spec.edge_cases.len(),
         spec.properties_to_test.len(),
@@ -358,6 +362,7 @@ async fn build_validate_and_save(
             spec: validated_spec,
             source,
             javascript,
+            contract_source,
             tests,
             package_json,
             attempts,
@@ -370,6 +375,7 @@ async fn build_validate_and_save(
                     &validated_spec.name,
                     &source,
                     &javascript,
+                    &contract_source,
                     &tests,
                     &package_json,
                 )?
@@ -379,6 +385,7 @@ async fn build_validate_and_save(
                     &validated_spec.name,
                     &source,
                     &javascript,
+                    &contract_source,
                     &tests,
                     &package_json,
                 )?
@@ -412,6 +419,7 @@ async fn build_validate_and_save(
             Ok(RunOutcome::Created {
                 source_path: paths.source,
                 javascript_path: paths.javascript,
+                contract_path: paths.contract,
                 test_path: paths.tests,
                 attempts,
             })

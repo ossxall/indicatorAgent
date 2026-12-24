@@ -511,6 +511,18 @@ fn reasoning_budget(phase: &str) -> u32 {
         } else {
             TEST_REPAIR_REASONING_MAX_TOKENS
         }
+    } else if phase.starts_with("specBuilder/visual-contract") {
+        if phase.ends_with("/retry") {
+            SPEC_REPAIR_RETRY_REASONING_MAX_TOKENS
+        } else {
+            SPEC_REPAIR_REASONING_MAX_TOKENS
+        }
+    } else if phase.starts_with("specBuilder/visual-code") {
+        if phase.ends_with("/retry") {
+            CODE_RETRY_REASONING_MAX_TOKENS
+        } else {
+            CODE_REASONING_MAX_TOKENS
+        }
     } else if phase.starts_with("specBuilder/code") {
         if phase.ends_with("/retry") {
             CODE_RETRY_REASONING_MAX_TOKENS
@@ -737,6 +749,22 @@ mod tests {
     fn generation_phases_use_their_reasoning_budgets() {
         assert_eq!(reasoning_budget("specBuilder/tests/repair"), 1_024);
         assert_eq!(reasoning_budget("specBuilder/tests/repair/retry"), 512);
+        assert_eq!(
+            reasoning_budget("specBuilder/visual-contract"),
+            SPEC_REPAIR_REASONING_MAX_TOKENS
+        );
+        assert_eq!(
+            reasoning_budget("specBuilder/visual-contract/retry"),
+            SPEC_REPAIR_RETRY_REASONING_MAX_TOKENS
+        );
+        assert_eq!(
+            reasoning_budget("specBuilder/visual-code"),
+            CODE_REASONING_MAX_TOKENS
+        );
+        assert_eq!(
+            reasoning_budget("specBuilder/visual-code/retry"),
+            CODE_RETRY_REASONING_MAX_TOKENS
+        );
         assert_eq!(reasoning_budget("specBuilder/code"), 3_072);
         assert_eq!(reasoning_budget("specBuilder/code/retry"), 1_024);
         assert_eq!(reasoning_budget("specBuilder/spec-repair"), 2_048);

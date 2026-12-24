@@ -4,6 +4,11 @@ use serde::{Deserialize, Serialize};
 use std::time::Instant;
 
 const MAX_GENERATION_ATTEMPTS: usize = 2;
+const OPEN_CHARTS_SKILL: &str =
+    include_str!("../../../open-charts/.agents/skills/open-charts-generator/SKILL.md");
+const OPEN_CHARTS_PRIMITIVES: &str = include_str!(
+    "../../../open-charts/.agents/skills/open-charts-generator/references/primitives.md"
+);
 
 const SYSTEM_PROMPT: &str = r#"
 You are specIndicator. Convert the accepted specification into an executable,
@@ -22,6 +27,9 @@ precise contract for a TypeScript indicator. Return valid JSON only:
     "options":"z.input<typeof IndicatorOptionsSchema>",
     "output":"(number | null)[]"
   },
+  "visualization":[
+    {"chart_id":"momentum","chart_title":"Momentum","series_id":"momentum-line","label":"Momentum","primitive":"line","output":"momentum","purpose":"Show the calculated momentum output"}
+  ],
   "algorithm":["ordered, unambiguous implementation steps"],
   "output":{"name":"...","type":"(number | null)[]","alignment":"same_length_as_first_input","warmup":"null values until enough samples exist"},
   "edge_cases":["..."],
@@ -50,6 +58,14 @@ Rules:
   for semantics this contract cannot represent, such as a required secondary
   symbol/timeframe from `request.security` or strategy orders.
 - Use only the indicator requirements from the resolved brief for this contract.
+- Declare the visual primitives required to present the indicator in
+  `visualization`. Use only public `ChartBuilder` primitives documented in the
+  supplied `open-charts-generator` skill/reference. Choose primitives based on
+  data domain and intended comparison, give charts and series stable unique IDs,
+  align output names to the calculation contract, and do not invent methods or
+  option fields. Keep visual intent separate from formulas. Do not invent
+  outputs that the calculation contract cannot represent; if the request needs
+  multiple essential outputs, state which outputs are omitted in the summary.
 - Use only the necessary inputs from O, H, L, C, V, T, without duplicates. All
   are readonly series of equal length; identify the primary series.
 - Include only requested or essential parameters. Each must have type `integer`
@@ -105,10 +121,36 @@ pub(crate) struct IndicatorSpec {
     pub(crate) parameters: Vec<ParameterSpec>,
     pub(crate) zod_schemas: ZodSchemas,
     pub(crate) typescript_types: TypeScriptTypes,
+    #[serde(default = "default_visualization")]
+    pub(crate) visualization: Vec<VisualPrimitiveSpec>,
     pub(crate) algorithm: Vec<String>,
     pub(crate) output: OutputSpec,
     pub(crate) edge_cases: Vec<String>,
     pub(crate) properties_to_test: Vec<TestProperty>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct VisualPrimitiveSpec {
+    pub(crate) chart_id: String,
+    pub(crate) chart_title: String,
+    pub(crate) series_id: String,
+    pub(crate) label: String,
+    pub(crate) primitive: String,
+    pub(crate) output: String,
+    pub(crate) purpose: String,
+}
+
+pub(crate) fn default_visualization() -> Vec<VisualPrimitiveSpec> {
+    vec![VisualPrimitiveSpec {
+        chart_id: "indicator".to_owned(),
+        chart_title: "Indicator".to_owned(),
+        series_id: "output".to_owned(),
+        label: "Output".to_owned(),
+        primitive: "line".to_owned(),
+        output: "output".to_owned(),
+        purpose: "Show the primary numeric output as a line".to_owned(),
+    }]
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -223,6 +265,7 @@ async fn expand_inner(
         "Latest user message (supplemental context):\n{latest_user_message}\n\n\
          Complete resolved user requirements from Interpreter (authoritative):\n{resolved_brief}"
     );
+    let system_prompt = prompt_with_open_charts_skill(SYSTEM_PROMPT);
     let mut previous_error = None;
     for attempt in 1..=MAX_GENERATION_ATTEMPTS {
         let phase = if attempt == 1 {
@@ -241,7 +284,7 @@ async fn expand_inner(
                 previous_error.as_deref().unwrap_or("invalid output")
             )
         };
-        let response = match llm.complete(phase, SYSTEM_PROMPT, &request, session).await {
+        let response = match llm.complete(phase, &system_prompt, &request, session).await {
             Ok(response) => response,
             Err(error) if attempt < MAX_GENERATION_ATTEMPTS => {
                 eprintln!(
@@ -313,6 +356,55 @@ pub(crate) fn validate(spec: &IndicatorSpec) -> Result<()> {
         }
         if input.description.trim().is_empty() {
             bail!("each input must have a description");
+        }
+    }
+    let supported_primitives = [
+        "candles",
+        "bars",
+        "line",
+        "step",
+        "dots",
+        "area",
+        "histogram",
+        "band",
+        "profile",
+        "priceLine",
+        "timeLine",
+        "custom",
+    ];
+    if spec.visualization.is_empty() {
+        bail!("the visual contract must declare at least one chart primitive");
+    }
+    let mut visual_ids = std::collections::HashSet::new();
+    let mut chart_titles = std::collections::HashMap::new();
+    for visual in &spec.visualization {
+        if !supported_primitives.contains(&visual.primitive.as_str()) {
+            bail!("unsupported open-charts primitive: {}", visual.primitive);
+        }
+        if visual.chart_id.trim().is_empty()
+            || visual.chart_title.trim().is_empty()
+            || visual.series_id.trim().is_empty()
+            || visual.label.trim().is_empty()
+            || visual.output.trim().is_empty()
+            || visual.purpose.trim().is_empty()
+        {
+            bail!("each visual primitive must declare its chart, series, output, and purpose");
+        }
+        if !visual_ids.insert((visual.chart_id.as_str(), visual.series_id.as_str())) {
+            bail!(
+                "series {} is duplicated in chart {}",
+                visual.series_id,
+                visual.chart_id
+            );
+        }
+        if chart_titles
+            .insert(visual.chart_id.as_str(), visual.chart_title.as_str())
+            .is_some_and(|title| title != visual.chart_title)
+        {
+            bail!(
+                "chart {} has conflicting titles in the visual contract",
+                visual.chart_id
+            );
         }
     }
     if spec.output.output_type != "(number | null)[]"
@@ -411,6 +503,17 @@ pub(crate) fn expected_typescript_types() -> TypeScriptTypes {
     }
 }
 
+fn prompt_with_open_charts_skill(base: &str) -> String {
+    format!(
+        "{base}\n\n\
+         Required skill: open-charts-generator\n\
+         Apply this skill and its public primitive reference when declaring the \
+         indicator's visual contract.\n\n\
+         --- open-charts-generator/SKILL.md ---\n{OPEN_CHARTS_SKILL}\n\
+         --- open-charts-generator/references/primitives.md ---\n{OPEN_CHARTS_PRIMITIVES}"
+    )
+}
+
 fn object_schema(fields: &str) -> String {
     if fields.is_empty() {
         "z.object({}).strict()".to_owned()
@@ -478,6 +581,7 @@ mod tests {
                 options: "z.object({ period: z.number().finite().int().min(1).max(100).default(3) }).strict()".into(),
             },
             typescript_types: expected_typescript_types(),
+            visualization: default_visualization(),
             algorithm: vec!["Calculate the moving average".into()],
             output: OutputSpec {
                 name: "average".into(),
@@ -540,6 +644,10 @@ mod tests {
         assert!(SYSTEM_PROMPT.contains("will insert and execute it literally"));
         assert!(SYSTEM_PROMPT.contains("zod_schemas"));
         assert!(SYSTEM_PROMPT.contains("typescript_types"));
+        assert!(SYSTEM_PROMPT.contains("visualization"));
+        let skill_prompt = prompt_with_open_charts_skill(SYSTEM_PROMPT);
+        assert!(skill_prompt.contains("open-charts-generator/SKILL.md"));
+        assert!(skill_prompt.contains("ChartBuilder"));
         assert!(SYSTEM_PROMPT.contains("check the module using strict"));
         assert!(SYSTEM_PROMPT.contains("exactly three objects"));
         assert!(SYSTEM_PROMPT.contains("return null for that sample"));
@@ -579,6 +687,30 @@ mod tests {
         let mut spec = example_spec();
         spec.inputs[0].field = "AdjClose".into();
         assert!(validate(&spec).is_err());
+    }
+
+    #[test]
+    fn validates_visual_primitives_against_the_open_charts_generator_api() {
+        let mut spec = example_spec();
+        assert!(validate(&spec).is_ok());
+
+        spec.visualization[0].primitive = "volumeBars".into();
+        assert!(validate(&spec).is_err());
+
+        spec.visualization[0].primitive = "histogram".into();
+        let duplicate = spec.visualization[0].clone();
+        spec.visualization.push(duplicate);
+        assert!(validate(&spec).is_err());
+    }
+
+    #[test]
+    fn legacy_specs_receive_a_default_line_visualization() {
+        let mut serialized = serde_json::to_value(example_spec()).unwrap();
+        serialized.as_object_mut().unwrap().remove("visualization");
+
+        let spec: IndicatorSpec = serde_json::from_value(serialized).unwrap();
+        assert_eq!(spec.visualization[0].primitive, "line");
+        assert!(validate(&spec).is_ok());
     }
 
     #[test]

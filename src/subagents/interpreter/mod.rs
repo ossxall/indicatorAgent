@@ -6,7 +6,7 @@ use crate::{
 use anyhow::{Context, Result};
 use serde::{
     Deserialize, Deserializer,
-    de::{self, MapAccess, Visitor},
+    de::{self, IgnoredAny, MapAccess, Visitor},
 };
 use std::fmt;
 use std::time::Instant;
@@ -117,10 +117,10 @@ impl<'de> Deserialize<'de> for InterpreterOutput {
                             reason = Some(map.next_value()?);
                         }
                         _ => {
-                            return Err(de::Error::unknown_field(
-                                &key,
-                                &["action", "input_kind", "reason", "resolved_brief"],
-                            ));
+                            // Models occasionally append schema metadata such as
+                            // `input_kind_placeholder`. Ignore it, but continue to
+                            // validate all fields that drive the workflow.
+                            map.next_value::<IgnoredAny>()?;
                         }
                     }
                 }
@@ -356,6 +356,18 @@ mod tests {
                 input_kind: InputKind::IndicatorCode,
                 ..
             }
+        ));
+
+        let accept_with_schema_metadata: InterpreterOutput = serde_json::from_str(
+            r#"{"action":"create_indicator","input_kind":"natural_language","resolved_brief":"Indicator requirements: 14-period RSI using C.","input_kind_placeholder":null}"#,
+        )
+        .unwrap();
+        assert!(matches!(
+            accept_with_schema_metadata,
+            InterpreterOutput::CreateIndicator {
+                input_kind: InputKind::NaturalLanguage,
+                resolved_brief,
+            } if resolved_brief.contains("RSI")
         ));
 
         let repeated_input_kind: InterpreterOutput = serde_json::from_str(

@@ -192,13 +192,14 @@ If the second request fails, it reuses the first translation so a timeout in
 that supplemental request does not abort indicator generation.
 `specIndicator` converts the request into a structured
 contract that uses one or more `O`, `H`, `L`, `C`, `V`, or `T` series, defines the
-output, and includes Zod schemas, inferred TypeScript types, and exactly three
-`fc.property(...)` properties with explicit code. `specBuilder` copies these
-properties into the test, adds deterministic checks, compiles with TypeScript
-strict mode, and runs the tests in an isolated temporary environment. If a
-property fails, it repairs its code using the diagnostic and reruns it without
-changing its description/invariant; if the failure persists, it proceeds to
-repair the implementation.
+output and visual primitives using the `open-charts-generator` skill, and
+includes Zod schemas, inferred TypeScript types, and exactly three
+`fc.property(...)` properties with explicit code. `specBuilder` verifies the
+visual contract, copies the properties into the test, adds deterministic checks,
+compiles with TypeScript strict mode, and runs the tests in an isolated
+environment. It then generates a visual `run(...)` layer, combines it with the
+validated calculation module, and validates the complete contract with
+`compiler/`. If validation fails, it repairs the visual code and retries.
 Each indicator must also pass a test with 5,000 deterministic OHLCV bars. The
 specification/code can be repaired for up to five attempts.
 
@@ -206,9 +207,10 @@ Indicators must export `calculate(input)` and return a series of numbers or
 `null` (for example, during the warm-up period). Validated files are saved under
 `sessions/indicator/` by default (or in the directory configured by
 `INDICATOR_AGENT_OUTPUT_DIR`). Each indicator is stored in its own folder with
-the TypeScript source, compiled JavaScript, tests, a `package.json`, and a
-`tsconfig.json`. The agent saves validated code and tests only; it does not
-generate a chart preview. The current `specBuilder` output is
+the calculation TypeScript/JavaScript, a combined `.contract.ts` file containing
+both indicator and visual code, tests, a `package.json`, and a `tsconfig.json`.
+The UI receives the complete contract after it passes compiler validation and
+can render its returned chart document. The calculation output remains
 `(number | null)[]`.
 
 To rerun the tests from the indicator directory:
@@ -218,3 +220,4 @@ npm install --ignore-scripts
 npm test
 ```
 
+GNU GPL V3.0 only.

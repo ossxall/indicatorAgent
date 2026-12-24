@@ -116,7 +116,7 @@ function extractContract(fileContents: string): string {
   const end = fileContents.indexOf(endMarker, start + startMarker.length);
 
   if (start < 0 || end < 0) {
-    throw new Error("Could not find the contract markers in test/compiler/index.ts.");
+    throw new Error("Could not find the contract markers in compiler/index.ts.");
   }
 
   const contentStart = fileContents.indexOf("\n", start + startMarker.length);

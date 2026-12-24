@@ -24,7 +24,7 @@ use sha2::{Digest, Sha256};
 use std::{fs, sync::Arc, time::SystemTime};
 
 const TABLE_PREFIX: &str = "successful_indicators_v1_";
-const PIPELINE_VERSION: u32 = 1;
+const PIPELINE_VERSION: u32 = 2;
 const MAX_QUERY_BYTES: usize = 12_000;
 const MAX_RECORD_BYTES: usize = 2_000_000;
 const MAX_COSINE_DISTANCE: f32 = 0.65;
@@ -440,6 +440,7 @@ struct ContractFingerprint<'a> {
     parameters: &'a [crate::subagents::spec_indicator::ParameterSpec],
     zod_schemas: &'a crate::subagents::spec_indicator::ZodSchemas,
     typescript_types: &'a crate::subagents::spec_indicator::TypeScriptTypes,
+    visualization: &'a [crate::subagents::spec_indicator::VisualPrimitiveSpec],
     algorithm: &'a [String],
     output: &'a crate::subagents::spec_indicator::OutputSpec,
     edge_cases: &'a [String],
@@ -452,6 +453,7 @@ pub(super) fn contract_fingerprint(spec: &IndicatorSpec) -> Result<String> {
         parameters: &spec.parameters,
         zod_schemas: &spec.zod_schemas,
         typescript_types: &spec.typescript_types,
+        visualization: &spec.visualization,
         algorithm: &spec.algorithm,
         output: &spec.output,
         edge_cases: &spec.edge_cases,
@@ -479,12 +481,24 @@ fn bounded_query(spec: &IndicatorSpec) -> String {
         })
         .collect::<Vec<_>>()
         .join("; ");
+    let visualization = spec
+        .visualization
+        .iter()
+        .map(|visual| {
+            format!(
+                "{}:{} -> {} ({})",
+                visual.chart_id, visual.series_id, visual.primitive, visual.output
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("; ");
     let text = format!(
-        "Indicator: {}\nSummary: {}\nInputs: {}\nParameters: {}\nAlgorithm: {}\nEdge cases: {}",
+        "Indicator: {}\nSummary: {}\nInputs: {}\nParameters: {}\nVisual primitives: {}\nAlgorithm: {}\nEdge cases: {}",
         spec.name,
         spec.summary,
         inputs,
         parameters,
+        visualization,
         spec.algorithm.join("; "),
         spec.edge_cases.join("; ")
     );
@@ -538,6 +552,10 @@ mod tests {
         original.properties_to_test[0].description = "different property label".to_owned();
         let same_contract = contract_fingerprint(&original).unwrap();
         assert_eq!(first, same_contract);
+
+        let mut changed_visual = original.clone();
+        changed_visual.visualization[0].primitive = "histogram".to_owned();
+        assert_ne!(first, contract_fingerprint(&changed_visual).unwrap());
 
         original.algorithm[0] = "calculate a different formula".to_owned();
         let changed_contract = contract_fingerprint(&original).unwrap();
@@ -626,6 +644,7 @@ mod tests {
                 options: "z.input<typeof IndicatorOptionsSchema>".to_owned(),
                 output: "(number | null)[]".to_owned(),
             },
+            visualization: crate::subagents::spec_indicator::default_visualization(),
             algorithm: vec!["calculate gains and losses".to_owned()],
             output: OutputSpec {
                 name: "rsi".to_owned(),

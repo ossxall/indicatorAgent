@@ -105,8 +105,8 @@ async fn main() -> Result<()> {
                 message: reason.clone(),
                 session_id: session.id().to_owned(),
             },
-            Ok(workflow::RunOutcome::Created { source_path, .. }) => {
-                match std::fs::read_to_string(source_path) {
+            Ok(workflow::RunOutcome::Created { contract_path, .. }) => {
+                match std::fs::read_to_string(contract_path) {
                     Ok(source) => api::UiEvent::Completed {
                         message: "Indicator generated and validated.".to_owned(),
                         session_id: session.id().to_owned(),
@@ -341,6 +341,7 @@ async fn run(
         workflow::RunOutcome::Created {
             source_path,
             javascript_path,
+            contract_path,
             test_path,
             attempts,
         } => {
@@ -352,6 +353,7 @@ async fn run(
                 println!("Indicator generated and tested successfully.");
                 println!("Source:     {}", source_path.display());
                 println!("JavaScript: {}", javascript_path.display());
+                println!("Contract:   {}", contract_path.display());
                 println!("Tests:      {}", test_path.display());
                 println!("Attempts: {attempts}");
                 println!("Session: {}", session.id());
@@ -363,9 +365,10 @@ async fn run(
                 Some(started.elapsed()),
                 Some(format!("attempts={attempts}")),
                 Some(format!(
-                    "Source: {}\nJavaScript: {}\nTests: {}",
+                    "Source: {}\nJavaScript: {}\nContract: {}\nTests: {}",
                     source_path.display(),
                     javascript_path.display(),
+                    contract_path.display(),
                     test_path.display()
                 )),
                 None,

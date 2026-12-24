@@ -1543,6 +1543,7 @@ mod tests {
                 options: "z.input<typeof IndicatorOptionsSchema>".to_owned(),
                 output: "(number | null)[]".to_owned(),
             },
+            visualization: crate::subagents::spec_indicator::default_visualization(),
             algorithm: vec!["calculate gains and losses".to_owned()],
             output: OutputSpec {
                 name: "rsi".to_owned(),

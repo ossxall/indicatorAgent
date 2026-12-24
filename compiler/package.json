@@ -7,7 +7,7 @@
     "prestart": "npm --prefix ../open-charts run build",
     "pretest": "npm --prefix ../open-charts run build",
     "start": "tsx server.ts",
-    "test": "npm --prefix ../.. test -- test/compiler/core/compiler.test.ts",
+    "test": "node --import tsx --test core/compiler.test.ts",
     "type-check": "tsc --noEmit",
     "previews": "npm --prefix ../open-charts run build && tsx ../primitive-previews/generate.ts"
   },
