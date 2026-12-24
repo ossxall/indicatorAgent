@@ -1,6 +1,6 @@
 use super::{
     context::catalog_context,
-    protocol::{InputKind, InterpreterOutput, SYSTEM_PROMPT, parse_output},
+    protocol::{InputClassification, InterpreterDecision, parse_output, system_prompt},
 };
 use crate::{
     api::ConversationMessage,
@@ -12,7 +12,7 @@ use std::time::Instant;
 
 const MAX_OUTPUT_ATTEMPTS: usize = 2;
 
-pub(crate) enum Interpretation {
+pub(crate) enum InterpreterResult {
     Reject {
         reason: String,
     },
@@ -27,7 +27,7 @@ pub(crate) async fn interpret(
     prompt: &str,
     conversation_context: &[ConversationMessage],
     session: &SessionLogger,
-) -> Result<Interpretation> {
+) -> Result<InterpreterResult> {
     let started = Instant::now();
     session.record(
         "Interpreter",
@@ -40,7 +40,7 @@ pub(crate) async fn interpret(
     );
     let result = interpret_inner(llm, prompt, conversation_context, session).await;
     match &result {
-        Ok(Interpretation::Reject { reason }) => session.record(
+        Ok(InterpreterResult::Reject { reason }) => session.record(
             "Interpreter",
             "rejected",
             None,
@@ -49,7 +49,7 @@ pub(crate) async fn interpret(
             Some(reason.clone()),
             None,
         ),
-        Ok(Interpretation::Accept {
+        Ok(InterpreterResult::Accept {
             resolved_brief,
             indicator_code,
         }) => session.record(
@@ -79,7 +79,7 @@ async fn interpret_inner(
     prompt: &str,
     conversation_context: &[ConversationMessage],
     session: &SessionLogger,
-) -> Result<Interpretation> {
+) -> Result<InterpreterResult> {
     eprintln!(
         "[indicator-agent] Interpreter analyzing request ({} characters)",
         prompt.chars().count()
@@ -96,84 +96,70 @@ async fn interpret_inner(
         prompt.trim(),
         catalog_context(prompt, conversation_context)
     );
-    let mut previous_error = None;
-    let parsed = 'attempts: {
-        for attempt in 1..=MAX_OUTPUT_ATTEMPTS {
-            let phase = if attempt == 1 {
-                "Interpreter"
-            } else {
-                "Interpreter/retry"
-            };
-            let request = if attempt == 1 {
-                original_request.clone()
-            } else {
-                format!(
-                    "{original_request}\n\nYour previous response did not match the required \
-                     JSON contract: {}. Return a complete corrected JSON object using exactly \
-                     one of the documented actions. Do not add Markdown or explanation.",
-                    previous_error.as_deref().unwrap_or("invalid output")
-                )
-            };
-            let output = llm
-                .complete_with_history(phase, SYSTEM_PROMPT, &history, &request, session)
-                .await?;
-            eprintln!(
-                "[indicator-agent] Interpreter response received on attempt {attempt} ({} characters)",
-                output.chars().count()
-            );
-            match parse_output(&output) {
-                Ok(parsed) => break 'attempts parsed,
-                Err(error) if attempt < MAX_OUTPUT_ATTEMPTS => {
-                    eprintln!(
-                        "[indicator-agent] Interpreter response parsing failed on attempt {attempt}: {error:#}; retrying"
-                    );
-                    previous_error = Some(format!("{error:#}"));
-                }
-                Err(error) => {
-                    eprintln!("[indicator-agent] Interpreter response parsing failed: {error:#}");
-                    return Err(error).context("Interpreter returned invalid JSON after retrying");
-                }
+    let system = system_prompt();
+    let mut decision = None;
+    for attempt in 1..=MAX_OUTPUT_ATTEMPTS {
+        let phase = if attempt == 1 {
+            "Interpreter"
+        } else {
+            "Interpreter/retry"
+        };
+        let request = if attempt == 1 {
+            original_request.clone()
+        } else {
+            format!(
+                "{original_request}\n\nYour previous response failed the JSON contract or \
+                 deterministic validation. Re-read the complete schema and requirements, \
+                 then return one complete corrected JSON object. Do not add Markdown or \
+                 explanation."
+            )
+        };
+        let output = llm
+            .complete_with_history(phase, &system, &history, &request, session)
+            .await?;
+        eprintln!(
+            "[indicator-agent] Interpreter response received on attempt {attempt} ({} characters)",
+            output.chars().count()
+        );
+        match parse_output(&output) {
+            Ok(parsed) => {
+                decision = Some(parsed);
+                break;
+            }
+            Err(error) if attempt < MAX_OUTPUT_ATTEMPTS => {
+                eprintln!(
+                    "[indicator-agent] Interpreter decision validation failed on attempt {attempt}: {error:#}; retrying"
+                );
+            }
+            Err(error) => {
+                eprintln!("[indicator-agent] Interpreter decision validation failed: {error:#}");
+                return Err(error)
+                    .context("Interpreter returned an invalid decision after retrying");
             }
         }
-        unreachable!("generation loop always returns or propagates an error")
-    };
+    }
+    let parsed = decision.expect("a valid decision returns from the generation loop");
 
     match parsed {
-        InterpreterOutput::RejectRequest { reason } => {
+        InterpreterDecision::RejectRequest { reason } => {
             eprintln!(
                 "[indicator-agent] Interpreter chose reject_request (reason={} characters)",
                 reason.chars().count()
             );
-            let reason = if reason.trim().is_empty() {
-                eprintln!(
-                    "[indicator-agent] Interpreter returned an empty rejection reason; using fallback"
-                );
-                "Describe the indicator you want and at least one concrete calculation rule (for example, the input price and a period).".to_owned()
-            } else {
-                reason.trim().to_owned()
-            };
-            Ok(Interpretation::Reject { reason })
+            Ok(InterpreterResult::Reject { reason })
         }
-        InterpreterOutput::CreateIndicator {
-            resolved_brief,
-            input_kind,
+        InterpreterDecision::CreateIndicator {
+            brief,
+            input_classification,
         } => {
-            if resolved_brief.trim().is_empty() {
-                eprintln!(
-                    "[indicator-agent] Interpreter chose create_indicator but returned an empty resolved brief"
-                );
-                return Ok(Interpretation::Reject {
-                    reason: "The request does not include a concrete indicator specification."
-                        .to_owned(),
-                });
-            }
+            let indicator_code = input_classification == InputClassification::IndicatorSourceCode;
             eprintln!(
-                "[indicator-agent] Interpreter accepted indicator request (input_kind={input_kind:?}, resolved brief={} characters)",
-                resolved_brief.chars().count()
+                "[indicator-agent] Interpreter accepted indicator request (input_classification={input_classification:?}, resolved brief={} characters)",
+                brief.chars().count()
             );
-            Ok(Interpretation::Accept {
-                resolved_brief: resolved_brief.trim().to_owned(),
-                indicator_code: input_kind == InputKind::IndicatorCode,
+            Ok(InterpreterResult::Accept {
+                resolved_brief: brief,
+                indicator_code,
             })
         }
     }

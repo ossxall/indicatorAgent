@@ -4,7 +4,7 @@ use crate::{
     session::SessionLogger,
     subagents::{
         babel_agent,
-        interpreter::{self, Interpretation},
+        interpreter::{self, InterpreterResult},
         memory_admin::MemoryAdmin,
         spec_builder::{self, BuildResult},
         spec_indicator::{self, IndicatorSpec},
@@ -144,7 +144,7 @@ async fn run_pipeline(
     )
     .await?
     {
-        Interpretation::Reject { reason } => {
+        InterpreterResult::Reject { reason } => {
             eprintln!(
                 "[indicator-agent] Interpreter rejected request (reason={} characters, elapsed={:.1}s)",
                 reason.chars().count(),
@@ -152,7 +152,7 @@ async fn run_pipeline(
             );
             return Ok(RunOutcome::Rejected { reason });
         }
-        Interpretation::Accept {
+        InterpreterResult::Accept {
             resolved_brief,
             indicator_code,
         } => (resolved_brief, indicator_code),
