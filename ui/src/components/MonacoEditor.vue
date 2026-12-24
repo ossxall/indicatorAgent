@@ -11,16 +11,27 @@ const props = defineProps<{
   canCompile: boolean
   status: string
   errors: string[]
+  saveState: 'empty' | 'saved' | 'unsaved' | 'saving' | 'error'
 }>()
 
 const emit = defineEmits<{
   'update:modelValue': [value: string]
   compile: []
+  save: []
 }>()
 
 const editorElement = ref<HTMLElement | null>(null)
 let editor: monaco.editor.IStandaloneCodeEditor | undefined
 let contentSubscription: monaco.IDisposable | undefined
+let saveAction: monaco.IDisposable | undefined
+
+const saveStatus = {
+  empty: 'No saved code',
+  saved: 'Saved locally',
+  unsaved: 'Unsaved changes',
+  saving: 'Saving…',
+  error: 'Could not save',
+}
 
 self.MonacoEnvironment = {
   getWorker: () => new EditorWorker(),
@@ -69,6 +80,13 @@ onMounted(() => {
   contentSubscription = editor.onDidChangeModelContent(() => {
     emit('update:modelValue', editor?.getValue() ?? '')
   })
+
+  saveAction = editor.addAction({
+    id: 'indicator-agent.save-source',
+    label: 'Save code locally',
+    keybindings: [monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyS],
+    run: () => emit('save'),
+  })
 })
 
 watch(
@@ -80,6 +98,7 @@ watch(
 
 onBeforeUnmount(() => {
   contentSubscription?.dispose()
+  saveAction?.dispose()
   editor?.dispose()
 })
 </script>
@@ -89,16 +108,38 @@ onBeforeUnmount(() => {
     <header class="panel-header">
       <span class="file-indicator" aria-hidden="true"></span>
       <h1>Editor</h1>
-      <UButton
-        icon="i-lucide-play"
-        size="xs"
-        color="neutral"
-        variant="solid"
-        aria-label="Run contract"
-        :loading="isCompiling"
-        :disabled="!canCompile || isCompiling"
-        @click="emit('compile')"
-      />
+      <div class="panel-actions">
+        <span
+          class="save-status"
+          :class="`save-status--${saveState}`"
+          role="status"
+          aria-live="polite"
+        >
+          {{ saveStatus[saveState] }}
+        </span>
+        <UButton
+          class="save-button"
+          icon="i-lucide-save"
+          size="xs"
+          color="neutral"
+          variant="outline"
+          aria-label="Save code locally (Ctrl or Command + S)"
+          :disabled="saveState === 'empty' || saveState === 'saved' || saveState === 'saving'"
+          @click="emit('save')"
+        >
+          <span class="save-button-label">Save</span>
+        </UButton>
+        <UButton
+          icon="i-lucide-play"
+          size="xs"
+          color="neutral"
+          variant="solid"
+          aria-label="Run contract"
+          :loading="isCompiling"
+          :disabled="!canCompile || isCompiling"
+          @click="emit('compile')"
+        />
+      </div>
     </header>
     <div ref="editorElement" class="editor-surface"></div>
     <footer
@@ -146,8 +187,25 @@ onBeforeUnmount(() => {
   font-weight: 600;
 }
 
-.panel-header :deep(button) {
+.panel-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
   margin-left: auto;
+}
+
+.save-status {
+  color: var(--text-muted);
+  font-size: 11px;
+  white-space: nowrap;
+}
+
+.save-status--unsaved {
+  color: #e6bf77;
+}
+
+.save-status--error {
+  color: #ff929b;
 }
 
 .file-indicator {
@@ -192,6 +250,16 @@ onBeforeUnmount(() => {
     min-height: 440px;
     border-right: 0;
     border-bottom: 1px solid var(--border-subtle);
+  }
+}
+
+@media (max-width: 420px) {
+  .save-status {
+    display: none;
+  }
+
+  .save-button-label {
+    display: none;
   }
 }
 </style>

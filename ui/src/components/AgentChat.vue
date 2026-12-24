@@ -248,11 +248,7 @@ async function submitMessage(): Promise<void> {
           break
         case 'completed':
           receivedTerminalEvent = true
-          emit('generated-source', event.source)
-          appendAssistantMessage(
-            `${event.message} The validated code is now in the editor.`,
-            event.source,
-          )
+          appendAssistantMessage(event.message, event.source)
           break
         case 'rejected':
           receivedTerminalEvent = true
@@ -426,7 +422,11 @@ function errorMessage(error: unknown): string {
         :auto-scroll="false"
         :should-auto-scroll="true"
         :user="{ color: 'neutral', variant: 'soft' }"
-        :assistant="{ color: 'neutral', variant: 'naked' }"
+        :assistant="{
+          color: 'neutral',
+          variant: 'naked',
+          ui: { content: 'flex flex-col' },
+        }"
       >
         <template #part="{ part }">
           <span
@@ -435,24 +435,27 @@ function errorMessage(error: unknown): string {
           >
             {{ part.text }}
           </span>
-          <UCard
+          <UButton
             v-if="part.type === 'indicator'"
             class="indicator-card"
+            color="neutral"
             variant="subtle"
-            :ui="{ body: 'p-2.5' }"
+            size="xs"
+            aria-label="Load generated indicator code into editor"
+            @click="emit('generated-source', part.source)"
           >
-            <div class="indicator-card-content">
+            <span class="indicator-card-content">
               <UIcon
                 class="indicator-card-icon"
                 name="i-lucide-code-xml"
                 aria-hidden="true"
               />
-              <div class="indicator-card-copy">
-                <p>Generated indicator</p>
-                <span>Validated TypeScript · loaded in editor</span>
-              </div>
-            </div>
-          </UCard>
+              <span class="indicator-card-copy">
+                <span class="indicator-card-title">Generated indicator</span>
+                <span class="indicator-card-hint">Click to load code</span>
+              </span>
+            </span>
+          </UButton>
         </template>
       </UChatMessages>
       <div
@@ -623,8 +626,13 @@ function errorMessage(error: unknown): string {
 }
 
 .indicator-card {
-  max-width: min(100%, 280px);
+  width: min(100%, 280px);
+  max-width: 100%;
   margin-top: 8px;
+  justify-content: flex-start;
+  padding: 10px;
+  text-align: left;
+  white-space: normal;
 }
 
 .indicator-card-content {
@@ -644,14 +652,14 @@ function errorMessage(error: unknown): string {
   min-width: 0;
 }
 
-.indicator-card-copy p {
-  margin: 0;
+.indicator-card-title {
+  display: block;
   color: var(--text-primary);
   font-size: 12px;
   font-weight: 600;
 }
 
-.indicator-card-copy span {
+.indicator-card-hint {
   display: block;
   margin-top: 3px;
   color: var(--text-muted);

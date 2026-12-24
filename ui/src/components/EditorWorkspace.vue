@@ -1,37 +1,89 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import type { ChartDocument } from 'open-charts/generator'
 import MonacoEditor from './MonacoEditor.vue'
 import PreviewPane from './PreviewPane.vue'
 
-interface ContractResponse {
-  source: string
-}
+const SOURCE_STORAGE_KEY = 'indicator-agent:editor-source:v1'
 
 type CompileResponse =
   | { ok: true; document: ChartDocument }
   | { ok: false; errors: string[] }
 
+type SaveState = 'empty' | 'saved' | 'unsaved' | 'saving' | 'error'
+
 const source = ref('')
 const document = ref<ChartDocument | null>(null)
 const isCompiling = ref(false)
-const status = ref('Loading contract…')
+const status = ref('Checking for locally saved code…')
 const errors = ref<string[]>([])
+const saveState = ref<SaveState>('empty')
 
 const canCompile = computed(() => source.value.trim().length > 0)
+let savedSource: string | null = null
+let saveTimeout: ReturnType<typeof setTimeout> | undefined
 
-onMounted(async () => {
+onMounted(() => {
+  window.addEventListener('beforeunload', flushPendingSave)
+
   try {
-    const response = await fetch('/api/contract')
-    if (!response.ok) throw new Error(`Compiler returned HTTP ${response.status}.`)
-    const result = (await response.json()) as ContractResponse
-    source.value = result.source
-    status.value = 'Ready to compile.'
+    const storedSource = localStorage.getItem(SOURCE_STORAGE_KEY)
+    if (storedSource !== null) {
+      source.value = storedSource
+      savedSource = storedSource
+      status.value = 'Restored code saved in this browser.'
+      return
+    }
+
+    status.value = 'No saved code found. Write code or generate it with the assistant.'
+    saveState.value = 'empty'
   } catch (error) {
-    status.value = 'Could not load the sample contract.'
-    errors.value = [errorMessage(error)]
+    saveState.value = 'error'
+    status.value = 'Could not access locally saved code.'
+    console.warn('Could not restore editor source from local storage.', error)
   }
 })
+
+watch(source, (value) => {
+  if (value === savedSource) return
+
+  saveState.value = 'unsaved'
+  if (saveTimeout) clearTimeout(saveTimeout)
+  saveTimeout = setTimeout(() => persistSource(value), 500)
+})
+
+onBeforeUnmount(() => {
+  window.removeEventListener('beforeunload', flushPendingSave)
+  flushPendingSave()
+})
+
+function saveSource(): void {
+  if (saveTimeout) clearTimeout(saveTimeout)
+  saveTimeout = undefined
+  persistSource(source.value)
+}
+
+function persistSource(value: string): void {
+  saveState.value = 'saving'
+
+  try {
+    localStorage.setItem(SOURCE_STORAGE_KEY, value)
+    savedSource = value
+    saveState.value = 'saved'
+  } catch (error) {
+    saveState.value = 'error'
+    console.warn('Could not save editor source to local storage.', error)
+  }
+}
+
+function flushPendingSave(): void {
+  if (saveTimeout) clearTimeout(saveTimeout)
+  saveTimeout = undefined
+
+  if (source.value !== savedSource && !(savedSource === null && source.value === '')) {
+    persistSource(source.value)
+  }
+}
 
 async function compile(): Promise<void> {
   if (!canCompile.value || isCompiling.value) return
@@ -82,7 +134,9 @@ function errorMessage(error: unknown): string {
       :can-compile="canCompile"
       :status="status"
       :errors="errors"
+      :save-state="saveState"
       @compile="compile"
+      @save="saveSource"
     />
     <PreviewPane
       :document="document"
