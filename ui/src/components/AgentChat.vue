@@ -424,8 +424,9 @@ function errorMessage(error: unknown): string {
         :user="{ color: 'neutral', variant: 'soft' }"
         :assistant="{
           color: 'neutral',
-          variant: 'naked',
-          ui: { content: 'flex flex-col' },
+          variant: 'subtle',
+          avatar: { icon: 'i-lucide-bot' },
+          ui: { content: 'flex flex-col leading-relaxed' },
         }"
       >
         <template #part="{ part }">
@@ -621,6 +622,7 @@ function errorMessage(error: unknown): string {
 }
 
 .agent-chat-message-text {
+  line-height: 1.55;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
