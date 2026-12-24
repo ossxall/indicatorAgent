@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref } from 'vue'
+import { onBeforeUnmount, onMounted, ref } from 'vue'
 
 interface AgentMessage {
   id: string
@@ -7,12 +7,42 @@ interface AgentMessage {
   parts: Array<{ type: 'text'; text: string }>
 }
 
+type AgentStreamEvent =
+  | { type: 'progress'; message: string }
+  | { type: 'completed'; message: string; session_id: string; source: string }
+  | { type: 'rejected'; message: string; session_id: string }
+  | { type: 'error'; message: string; session_id: string | null }
+
+interface ApiError {
+  message?: string
+}
+
 const input = ref('')
 const messages = ref<AgentMessage[]>([])
+const isStreaming = ref(false)
+const streamStatus = ref('')
+const connectionStatus = ref('Connecting…')
+let activeRequest: AbortController | undefined
 
-function submitMessage(): void {
+const emit = defineEmits<{
+  'generated-source': [source: string]
+}>()
+
+onMounted(async () => {
+  try {
+    const response = await fetch('/api/health')
+    if (!response.ok) throw new Error(`Agent returned HTTP ${response.status}.`)
+    connectionStatus.value = 'Ready'
+  } catch {
+    connectionStatus.value = 'Unavailable'
+  }
+})
+
+onBeforeUnmount(() => activeRequest?.abort())
+
+async function submitMessage(): Promise<void> {
   const text = input.value.trim()
-  if (!text) return
+  if (!text || isStreaming.value) return
 
   messages.value.push({
     id: crypto.randomUUID(),
@@ -20,6 +50,145 @@ function submitMessage(): void {
     parts: [{ type: 'text', text }],
   })
   input.value = ''
+  isStreaming.value = true
+  streamStatus.value = 'Starting the agent…'
+  activeRequest = new AbortController()
+
+  try {
+    const response = await fetch('/api/chat', {
+      method: 'POST',
+      headers: {
+        accept: 'text/event-stream',
+        'content-type': 'application/json',
+      },
+      body: JSON.stringify({
+        messages: messages.value.map((message) => ({
+          role: message.role,
+          content: message.parts.map((part) => part.text).join('\n'),
+        })),
+      }),
+      signal: activeRequest.signal,
+    })
+
+    if (!response.ok) {
+      let message = `Agent returned HTTP ${response.status}.`
+      try {
+        const error = (await response.json()) as ApiError
+        if (error.message) message = error.message
+      } catch {
+        // Keep the HTTP status message when the response is not JSON.
+      }
+      throw new Error(message)
+    }
+    if (!response.body) throw new Error('Agent response did not include a stream.')
+
+    let receivedTerminalEvent = false
+    await readServerSentEvents(response.body, (event) => {
+      switch (event.type) {
+        case 'progress':
+          streamStatus.value = event.message
+          break
+        case 'completed':
+          receivedTerminalEvent = true
+          emit('generated-source', event.source)
+          appendAssistantMessage(
+            `${event.message} The validated code is now in the editor.`,
+          )
+          break
+        case 'rejected':
+          receivedTerminalEvent = true
+          appendAssistantMessage(event.message)
+          break
+        case 'error':
+          receivedTerminalEvent = true
+          appendAssistantMessage(event.message)
+          break
+      }
+    })
+
+    if (!receivedTerminalEvent) {
+      throw new Error('Agent stream ended before returning a final result.')
+    }
+  } catch (error) {
+    if (!(error instanceof DOMException && error.name === 'AbortError')) {
+      appendAssistantMessage(`Could not complete the request: ${errorMessage(error)}`)
+    }
+  } finally {
+    isStreaming.value = false
+    streamStatus.value = ''
+    activeRequest = undefined
+  }
+}
+
+function appendAssistantMessage(text: string): void {
+  messages.value.push({
+    id: crypto.randomUUID(),
+    role: 'assistant',
+    parts: [{ type: 'text', text }],
+  })
+}
+
+async function readServerSentEvents(
+  body: ReadableStream<Uint8Array>,
+  onEvent: (event: AgentStreamEvent) => void,
+): Promise<void> {
+  const reader = body.getReader()
+  const decoder = new TextDecoder()
+  let buffer = ''
+
+  function processFrames(flush = false): void {
+    while (true) {
+      const boundary = /\r\n\r\n|\n\n|\r\r/.exec(buffer)
+      if (!boundary || boundary.index === undefined) break
+      const frame = buffer.slice(0, boundary.index)
+      buffer = buffer.slice(boundary.index + boundary[0].length)
+      const event = parseServerSentEvent(frame)
+      if (event) onEvent(event)
+    }
+
+    if (flush && buffer.trim()) {
+      const event = parseServerSentEvent(buffer)
+      if (event) onEvent(event)
+      buffer = ''
+    }
+  }
+
+  try {
+    while (true) {
+      const { done, value } = await reader.read()
+      if (done) break
+      buffer += decoder.decode(value, { stream: true })
+      processFrames()
+    }
+    buffer += decoder.decode()
+    processFrames(true)
+  } finally {
+    reader.releaseLock()
+  }
+}
+
+function parseServerSentEvent(frame: string): AgentStreamEvent | null {
+  const data = frame
+    .split(/\r\n|\n|\r/)
+    .filter((line) => line.startsWith('data:'))
+    .map((line) => line.slice(5).trimStart())
+    .join('\n')
+  if (!data) return null
+
+  const event = JSON.parse(data) as AgentStreamEvent
+  if (
+    event.type !== 'progress' &&
+    event.type !== 'completed' &&
+    event.type !== 'rejected' &&
+    event.type !== 'error'
+  ) {
+    throw new Error('Agent sent an unknown stream event.')
+  }
+  return event
+}
+
+function errorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : String(error)
 }
 </script>
 
@@ -27,16 +196,16 @@ function submitMessage(): void {
   <section class="agent-chat" aria-label="AI agent chat">
     <header class="agent-chat-header">
       <h3>AI agent</h3>
-      <span class="agent-chat-status">
+      <span class="agent-chat-status" :class="{ 'agent-chat-status--streaming': isStreaming }">
         <span class="agent-chat-status-dot" aria-hidden="true"></span>
-        Not connected
+        {{ isStreaming ? 'Working' : connectionStatus }}
       </span>
     </header>
 
     <div class="agent-chat-content">
       <div v-if="messages.length === 0" class="agent-chat-empty">
-        <p>Ask an agent about your chart or contract.</p>
-        <span>Agent responses are unavailable until a service is connected.</span>
+        <p>Describe an indicator to generate.</p>
+        <span>The validated TypeScript will be loaded into the editor.</span>
       </div>
       <UChatMessages
         v-else
@@ -47,6 +216,14 @@ function submitMessage(): void {
         :user="{ color: 'neutral', variant: 'soft' }"
         :assistant="{ color: 'neutral', variant: 'naked' }"
       />
+      <div
+        v-if="isStreaming"
+        class="agent-chat-streaming"
+        role="status"
+        aria-live="polite"
+      >
+        <UChatShimmer :text="streamStatus" />
+      </div>
 
       <UChatPrompt
         v-model="input"
@@ -64,7 +241,7 @@ function submitMessage(): void {
             class="agent-chat-submit"
             color="neutral"
             size="xs"
-            :disabled="!input.trim()"
+            :disabled="!input.trim() || isStreaming"
           />
         </template>
       </UChatPrompt>
@@ -111,7 +288,12 @@ function submitMessage(): void {
   width: 7px;
   height: 7px;
   border-radius: 50%;
+  background: #91d4bd;
+}
+
+.agent-chat-status--streaming .agent-chat-status-dot {
   background: #e6a23c;
+  animation: agent-status-pulse 1.2s ease-in-out infinite;
 }
 
 .agent-chat-content {
@@ -150,6 +332,13 @@ function submitMessage(): void {
   overflow: auto;
 }
 
+.agent-chat-streaming {
+  flex: 0 0 auto;
+  padding: 8px 10px 12px;
+  color: var(--text-muted);
+  font-size: 12px;
+}
+
 .agent-chat-prompt {
   flex: 0 0 auto;
   border: 1px solid var(--border-subtle);
@@ -163,6 +352,12 @@ function submitMessage(): void {
 .agent-chat-prompt:focus-within {
   border-color: var(--accent);
   box-shadow: 0 0 0 1px var(--accent);
+}
+
+@keyframes agent-status-pulse {
+  50% {
+    opacity: 0.45;
+  }
 }
 
 </style>

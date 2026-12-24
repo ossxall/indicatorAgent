@@ -99,6 +99,38 @@ async fn main() -> Result<()> {
         }
     }
 
+    if is_ui_request {
+        let event = match &result {
+            Ok(workflow::RunOutcome::Rejected { reason }) => api::UiEvent::Rejected {
+                message: reason.clone(),
+                session_id: session.id().to_owned(),
+            },
+            Ok(workflow::RunOutcome::Created { source_path, .. }) => {
+                match std::fs::read_to_string(source_path) {
+                    Ok(source) => api::UiEvent::Completed {
+                        message: "Indicator generated and validated.".to_owned(),
+                        session_id: session.id().to_owned(),
+                        source,
+                    },
+                    Err(error) => api::UiEvent::Error {
+                        message: format!(
+                            "The validated indicator could not be loaded into the editor: {error}"
+                        ),
+                        session_id: Some(session.id().to_owned()),
+                    },
+                }
+            }
+            Err(_) => api::UiEvent::Error {
+                message: "Indicator generation failed. Check the agent logs and try again."
+                    .to_owned(),
+                session_id: Some(session.id().to_owned()),
+            },
+        };
+        if let Err(error) = api::emit_ui_event(&event) {
+            eprintln!("[indicator-agent] could not write final UI event: {error:#}");
+        }
+    }
+
     result.map(|_| ())
 }
 
@@ -110,6 +142,7 @@ async fn run(
 ) -> Result<workflow::RunOutcome> {
     let started = Instant::now();
     session.record("request", "started", None, None, None, None, None);
+    api::report_ui_progress(is_ui_request, "Preparing the agent…");
     session.record("configuration", "started", None, None, None, None, None);
     let config = match config::Config::from_env() {
         Ok(config) => {
@@ -232,6 +265,7 @@ async fn run(
         None,
         None,
     );
+    api::report_ui_progress(is_ui_request, "Loading indicator references…");
     let memory_admin = match subagents::memory_admin::MemoryAdmin::open(&config.memory).await {
         Ok(memory_admin) => {
             session.record(
@@ -290,8 +324,10 @@ async fn run(
                 "[indicator-agent] request rejected after {:.1}s",
                 started.elapsed().as_secs_f64()
             );
-            println!("Request rejected: {reason}");
-            println!("Session: {}", session.id());
+            if !is_ui_request {
+                println!("Request rejected: {reason}");
+                println!("Session: {}", session.id());
+            }
             session.record(
                 "request",
                 "rejected",
@@ -312,12 +348,14 @@ async fn run(
                 "[indicator-agent] request completed successfully in {:.1}s (attempts={attempts})",
                 started.elapsed().as_secs_f64()
             );
-            println!("Indicator generated and tested successfully.");
-            println!("Source:     {}", source_path.display());
-            println!("JavaScript: {}", javascript_path.display());
-            println!("Tests:      {}", test_path.display());
-            println!("Attempts: {attempts}");
-            println!("Session: {}", session.id());
+            if !is_ui_request {
+                println!("Indicator generated and tested successfully.");
+                println!("Source:     {}", source_path.display());
+                println!("JavaScript: {}", javascript_path.display());
+                println!("Tests:      {}", test_path.display());
+                println!("Attempts: {attempts}");
+                println!("Session: {}", session.id());
+            }
             session.record(
                 "request",
                 "completed",

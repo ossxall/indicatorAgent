@@ -84,7 +84,10 @@ function errorMessage(error: unknown): string {
       :errors="errors"
       @compile="compile"
     />
-    <PreviewPane :document="document" />
+    <PreviewPane
+      :document="document"
+      @generated-source="source = $event"
+    />
   </section>
 </template>
 

@@ -1,5 +1,5 @@
 use crate::{
-    api::ConversationMessage,
+    api::{self, ConversationMessage},
     connectors::AiClient,
     session::SessionLogger,
     subagents::{
@@ -131,6 +131,7 @@ async fn run_pipeline(
     );
 
     // 1. Reject unrelated or underspecified requests before doing generation.
+    api::report_ui_progress(output_dir_is_indicator_directory, "Checking the request…");
     eprintln!("[indicator-agent] master dispatching to Interpreter");
     let (mut resolved_brief, indicator_code) = match interpreter::interpret(
         llm,
@@ -154,6 +155,10 @@ async fn run_pipeline(
         } => (resolved_brief, indicator_code),
     };
     if indicator_code {
+        api::report_ui_progress(
+            output_dir_is_indicator_directory,
+            "Translating the supplied indicator code…",
+        );
         eprintln!(
             "[indicator-agent] Interpreter identified indicator source code; master dispatching to BabelAgent"
         );
@@ -169,6 +174,10 @@ async fn run_pipeline(
     eprintln!(
         "[indicator-agent] Interpreter accepted (resolved brief={} characters); dispatching to specIndicator",
         resolved_brief.chars().count()
+    );
+    api::report_ui_progress(
+        output_dir_is_indicator_directory,
+        "Preparing the indicator specification…",
     );
 
     // 2. Expand the accepted request into the validated calculation contract
@@ -275,6 +284,10 @@ async fn prepare_build_context(
     // 2b. Retrieve curated code examples. Memory is optional and failures do
     //     not prevent the workflow from proceeding.
     let knowledge_context = if let Some(memory_admin) = memory_admin {
+        api::report_ui_progress(
+            output_dir_is_indicator_directory,
+            "Looking up relevant examples…",
+        );
         let retrieval_started = Instant::now();
         match memory_admin.retrieve_for_spec(&spec, session).await {
             Ok(fragments) => {
@@ -321,6 +334,10 @@ async fn build_validate_and_save(
     started: Instant,
 ) -> Result<RunOutcome> {
     eprintln!("[indicator-agent] master dispatching to specBuilder");
+    api::report_ui_progress(
+        output_dir_is_indicator_directory,
+        "Generating and validating the indicator…",
+    );
     let reusable_artifacts = context
         .reusable_source
         .as_deref()
@@ -333,6 +350,7 @@ async fn build_validate_and_save(
         context.implementation_context.as_deref(),
         reusable_artifacts,
         session,
+        output_dir_is_indicator_directory,
     )
     .await?
     {

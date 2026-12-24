@@ -8,6 +8,10 @@ const props = defineProps<{
   document: ChartDocument | null
 }>()
 
+const emit = defineEmits<{
+  'generated-source': [source: string]
+}>()
+
 const previewElement = ref<HTMLElement | null>(null)
 const renderError = ref<string | null>(null)
 let client: ChartClient | undefined
@@ -61,7 +65,10 @@ onBeforeUnmount(() => client?.destroy())
           </p>
         </div>
       </section>
-      <AgentChat class="preview-chat-surface" />
+      <AgentChat
+        class="preview-chat-surface"
+        @generated-source="emit('generated-source', $event)"
+      />
     </div>
   </section>
 </template>

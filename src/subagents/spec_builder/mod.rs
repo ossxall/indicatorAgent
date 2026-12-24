@@ -1,4 +1,5 @@
 use crate::{
+    api,
     connectors::AiClient,
     session::SessionLogger,
     subagents::spec_indicator::{self, IndicatorSpec, TestProperty},
@@ -181,6 +182,7 @@ pub(crate) async fn build_and_test(
     implementation_context: Option<&str>,
     reusable_implementation: Option<(&str, &str)>,
     session: &SessionLogger,
+    stream_ui_events: bool,
 ) -> Result<BuildResult> {
     spec_indicator::validate(initial_spec)?;
     let mut spec = initial_spec.clone();
@@ -194,6 +196,10 @@ pub(crate) async fn build_and_test(
     let module_name = slugify(&spec.name);
 
     for attempt in 1..=MAX_ATTEMPTS {
+        api::report_ui_progress(
+            stream_ui_events,
+            format!("Generating indicator code (attempt {attempt}/{MAX_ATTEMPTS})…"),
+        );
         let attempt_started = Instant::now();
         session.record(
             "specBuilder",
@@ -286,6 +292,10 @@ pub(crate) async fn build_and_test(
             "[indicator-agent] specBuilder attempt {attempt}/{MAX_ATTEMPTS}: generating tests from {} explicit fast-check properties (source_reused={reused_source})",
             spec.properties_to_test.len()
         );
+        api::report_ui_progress(
+            stream_ui_events,
+            format!("Running code and property tests (attempt {attempt}/{MAX_ATTEMPTS})…"),
+        );
         let tests = cached_tests.take().unwrap_or_else(|| {
             let tests = generate_tests(&module_name, &spec);
             append_mandatory_range_test(&tests, &module_name, &spec)
@@ -347,6 +357,10 @@ pub(crate) async fn build_and_test(
                     "[indicator-agent] specBuilder attempt {attempt}/{MAX_ATTEMPTS} passed (elapsed={:.1}s)",
                     attempt_started.elapsed().as_secs_f64()
                 );
+                api::report_ui_progress(
+                    stream_ui_events,
+                    "Validation passed. Preparing the final code for the editor…",
+                );
                 return Ok(BuildResult::Passed {
                     spec: Box::new(spec.clone()),
                     source,
@@ -372,6 +386,16 @@ pub(crate) async fn build_and_test(
                     attempt_started.elapsed().as_secs_f64()
                 );
                 last_diagnostics = bounded(&diagnostics, 12_000);
+                if attempt < MAX_ATTEMPTS {
+                    api::report_ui_progress(
+                        stream_ui_events,
+                        format!(
+                            "Tests found issues. Repairing the code before retry {}/{}…",
+                            attempt + 1,
+                            MAX_ATTEMPTS
+                        ),
+                    );
+                }
                 let failure_context = format_failure_context(
                     attempt,
                     "static validation/test execution",

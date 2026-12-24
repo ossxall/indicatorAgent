@@ -5,15 +5,20 @@ use axum::{
     body::Body,
     extract::{Path as AxumPath, State},
     http::{StatusCode, header},
-    response::{IntoResponse, Response},
+    response::{
+        IntoResponse, Response,
+        sse::{Event, KeepAlive, Sse},
+    },
     routing::{get, post},
 };
+use futures_util::stream;
 use serde::{Deserialize, Serialize};
-use std::{path::PathBuf, process::Stdio};
+use std::{convert::Infallible, io::Write, path::PathBuf, process::Stdio, time::Duration};
 use tokio::{
-    io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
+    io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
     net::TcpListener,
     process::Command,
+    sync::mpsc,
 };
 
 const API_ADDRESS: &str = "127.0.0.1:3001";
@@ -61,6 +66,51 @@ struct GenerateResponse {
     session_id: Option<String>,
 }
 
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub(crate) enum UiEvent {
+    Progress {
+        message: String,
+    },
+    Completed {
+        message: String,
+        session_id: String,
+        source: String,
+    },
+    Rejected {
+        message: String,
+        session_id: String,
+    },
+    Error {
+        message: String,
+        session_id: Option<String>,
+    },
+}
+
+impl UiEvent {
+    fn is_terminal(&self) -> bool {
+        !matches!(self, Self::Progress { .. })
+    }
+}
+
+pub(crate) fn emit_ui_event(event: &UiEvent) -> Result<()> {
+    let mut stdout = std::io::stdout().lock();
+    serde_json::to_writer(&mut stdout, event)?;
+    stdout.write_all(b"\n")?;
+    stdout.flush()?;
+    Ok(())
+}
+
+pub(crate) fn report_ui_progress(enabled: bool, message: impl Into<String>) {
+    if enabled
+        && let Err(error) = emit_ui_event(&UiEvent::Progress {
+            message: message.into(),
+        })
+    {
+        eprintln!("[indicator-agent] could not write UI progress event: {error:#}");
+    }
+}
+
 pub(crate) async fn serve() -> Result<()> {
     let config = Config::from_env().context("could not load agent configuration")?;
     let summary = format!(
@@ -96,7 +146,7 @@ pub(crate) async fn serve() -> Result<()> {
 
 async fn generate_indicator(
     Json(request): Json<GenerateRequest>,
-) -> Result<Json<GenerateResponse>, (StatusCode, Json<GenerateResponse>)> {
+) -> Result<Response, (StatusCode, Json<GenerateResponse>)> {
     if request.messages.is_empty() || request.messages.len() > MAX_CONVERSATION_MESSAGES {
         return Err(api_error(
             StatusCode::BAD_REQUEST,
@@ -167,6 +217,7 @@ async fn generate_indicator(
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
+        .kill_on_drop(true)
         .spawn()
         .map_err(|error| {
             eprintln!("[indicator-agent] could not run the indicator agent: {error}");
@@ -187,11 +238,48 @@ async fn generate_indicator(
     }
     drop(stdin);
 
-    let mut stdout = child.stdout.take().expect("child stdout is piped");
+    let stdout = child.stdout.take().expect("child stdout is piped");
     let mut stderr = BufReader::new(child.stderr.take().expect("child stderr is piped"));
+    let (sender, receiver) = mpsc::channel::<Event>(32);
+    let stdout_sender = sender.clone();
     let stdout_task = tokio::spawn(async move {
-        let mut output = Vec::new();
-        stdout.read_to_end(&mut output).await.map(|_| output)
+        let mut stdout = BufReader::new(stdout);
+        let mut line = String::new();
+        let mut terminal_seen = false;
+        loop {
+            line.clear();
+            match stdout.read_line(&mut line).await {
+                Ok(0) => break,
+                Ok(_) => {}
+                Err(error) => {
+                    eprintln!("[indicator-agent] could not read agent event: {error}");
+                    break;
+                }
+            }
+
+            match serde_json::from_str::<UiEvent>(line.trim()) {
+                Ok(agent_event) => {
+                    terminal_seen |= agent_event.is_terminal();
+                    match Event::default().json_data(agent_event) {
+                        Ok(event) => {
+                            if stdout_sender.send(event).await.is_err() {
+                                break;
+                            }
+                        }
+                        Err(error) => {
+                            eprintln!("[indicator-agent] could not encode SSE event: {error}");
+                        }
+                    }
+                }
+                Err(error) => {
+                    eprintln!(
+                        "[indicator-agent] ignoring invalid child event ({error}); line={} characters",
+                        line.trim().chars().count()
+                    );
+                }
+            }
+        }
+        terminal_seen
     });
     let stderr_task = tokio::spawn(async move {
         let mut line = Vec::new();
@@ -202,80 +290,59 @@ async fn generate_indicator(
         Ok::<(), std::io::Error>(())
     });
 
-    let status = child.wait().await.map_err(|error| {
-        eprintln!("[indicator-agent] could not wait for the indicator agent: {error}");
-        api_error(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "The indicator agent stopped unexpectedly.",
-        )
-    })?;
-    let stdout = stdout_task
-        .await
-        .map_err(|error| {
-            eprintln!("[indicator-agent] could not collect agent output: {error}");
-            api_error(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "The indicator agent output could not be read.",
-            )
-        })?
-        .map_err(|error| {
-            eprintln!("[indicator-agent] could not read agent output: {error}");
-            api_error(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "The indicator agent output could not be read.",
-            )
-        })?;
-    stderr_task
-        .await
-        .map_err(|error| {
+    let task_sender = sender.clone();
+    tokio::spawn(async move {
+        let status = tokio::select! {
+            status = child.wait() => status,
+            _ = task_sender.closed() => {
+                let _ = child.kill().await;
+                let _ = child.wait().await;
+                return;
+            }
+        };
+        let terminal_seen = match stdout_task.await {
+            Ok(terminal_seen) => terminal_seen,
+            Err(error) => {
+                eprintln!("[indicator-agent] could not collect agent events: {error}");
+                false
+            }
+        };
+        if let Err(error) = stderr_task.await {
             eprintln!("[indicator-agent] could not relay agent logs: {error}");
-            api_error(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "The indicator agent logs could not be read.",
-            )
-        })?
-        .map_err(|error| {
-            eprintln!("[indicator-agent] could not read agent logs: {error}");
-            api_error(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "The indicator agent logs could not be read.",
-            )
-        })?;
+        }
 
-    let stdout = String::from_utf8_lossy(&stdout);
-    for line in stdout.lines() {
-        println!("{line}");
-    }
+        if !terminal_seen {
+            let message = match status {
+                Ok(status) if status.success() => {
+                    "The agent ended without a final result.".to_owned()
+                }
+                Ok(status) => {
+                    format!("Indicator generation failed ({status}). Check the agent logs.")
+                }
+                Err(error) => format!("The indicator agent stopped unexpectedly: {error}"),
+            };
+            if let Ok(event) = Event::default().json_data(UiEvent::Error {
+                message,
+                session_id: None,
+            }) {
+                let _ = task_sender.send(event).await;
+            }
+        }
+    });
 
-    if !status.success() {
-        eprintln!("[indicator-agent] UI generation failed ({status})");
-        return Err(api_error(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "Indicator generation failed. Check the agent logs and try again.",
-        ));
-    }
-
-    if let Some(reason) = rejection_message(&stdout) {
-        eprintln!("[indicator-agent] UI request rejected");
-        return Ok(Json(GenerateResponse {
-            message: reason.to_owned(),
-            session_id: session_id_from_stdout(&stdout),
-        }));
-    }
-
-    let session_id = session_id_from_stdout(&stdout).ok_or_else(|| {
-        eprintln!("[indicator-agent] successful UI generation did not report a valid session id");
-        api_error(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "The indicator was generated, but its session could not be located.",
+    let event_stream = stream::unfold(receiver, |mut receiver| async move {
+        receiver
+            .recv()
+            .await
+            .map(|event| (Ok::<Event, Infallible>(event), receiver))
+    });
+    Ok(Sse::new(event_stream)
+        .keep_alive(
+            KeepAlive::new()
+                .interval(Duration::from_secs(15))
+                .text("working"),
         )
-    })?;
-
-    eprintln!("[indicator-agent] UI request completed successfully");
-    Ok(Json(GenerateResponse {
-        message: "Indicator generated and validated.".to_owned(),
-        session_id: Some(session_id),
-    }))
+        .into_response())
 }
 
 fn api_error(status: StatusCode, message: &str) -> (StatusCode, Json<GenerateResponse>) {
@@ -314,23 +381,6 @@ fn valid_session_id(session_id: &str) -> bool {
             .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
 }
 
-fn rejection_message(stdout: &str) -> Option<&str> {
-    stdout.lines().find_map(|line| {
-        line.strip_prefix("Request rejected:")
-            .map(str::trim)
-            .filter(|message| !message.is_empty())
-    })
-}
-
-fn session_id_from_stdout(stdout: &str) -> Option<String> {
-    stdout.lines().find_map(|line| {
-        line.strip_prefix("Session:")
-            .map(str::trim)
-            .filter(|session_id| valid_session_id(session_id))
-            .map(str::to_owned)
-    })
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -348,10 +398,20 @@ mod tests {
     }
 
     #[test]
-    fn finds_agent_rejections() {
-        assert_eq!(
-            rejection_message("Request rejected: missing details\nSession: test"),
-            Some("missing details")
+    fn ui_events_are_tagged_for_sse_streaming() {
+        let event = UiEvent::Completed {
+            message: "Done".to_owned(),
+            session_id: "test-session".to_owned(),
+            source: "export function calculate() {}".to_owned(),
+        };
+        let encoded = serde_json::to_string(&event).unwrap();
+        assert!(encoded.starts_with(r#"{"type":"completed""#));
+        assert!(event.is_terminal());
+        assert!(
+            !UiEvent::Progress {
+                message: "Working".to_owned()
+            }
+            .is_terminal()
         );
     }
 }
