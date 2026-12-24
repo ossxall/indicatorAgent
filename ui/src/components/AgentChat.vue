@@ -626,7 +626,7 @@ function errorMessage(error: unknown): string {
 }
 
 .indicator-card {
-  width: min(100%, 280px);
+  width: min(100%, 220px);
   max-width: 100%;
   margin-top: 8px;
   justify-content: flex-start;
