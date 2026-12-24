@@ -4,7 +4,10 @@ import { onBeforeUnmount, onMounted, ref } from 'vue'
 interface AgentMessage {
   id: string
   role: 'user' | 'assistant'
-  parts: Array<{ type: 'text'; text: string }>
+  parts: Array<
+    | { type: 'text'; text: string }
+    | { type: 'indicator'; source: string }
+  >
 }
 
 type AgentStreamEvent =
@@ -64,7 +67,12 @@ async function submitMessage(): Promise<void> {
       body: JSON.stringify({
         messages: messages.value.map((message) => ({
           role: message.role,
-          content: message.parts.map((part) => part.text).join('\n'),
+          content: message.parts
+            .filter((part): part is Extract<(typeof message.parts)[number], { type: 'text' }> =>
+              part.type === 'text',
+            )
+            .map((part) => part.text)
+            .join('\n'),
         })),
       }),
       signal: activeRequest.signal,
@@ -93,6 +101,7 @@ async function submitMessage(): Promise<void> {
           emit('generated-source', event.source)
           appendAssistantMessage(
             `${event.message} The validated code is now in the editor.`,
+            event.source,
           )
           break
         case 'rejected':
@@ -120,11 +129,14 @@ async function submitMessage(): Promise<void> {
   }
 }
 
-function appendAssistantMessage(text: string): void {
+function appendAssistantMessage(text: string, indicatorSource?: string): void {
+  const parts: AgentMessage['parts'] = [{ type: 'text', text }]
+  if (indicatorSource) parts.push({ type: 'indicator', source: indicatorSource })
+
   messages.value.push({
     id: crypto.randomUUID(),
     role: 'assistant',
-    parts: [{ type: 'text', text }],
+    parts,
   })
 }
 
@@ -215,7 +227,34 @@ function errorMessage(error: unknown): string {
         :should-auto-scroll="true"
         :user="{ color: 'neutral', variant: 'soft' }"
         :assistant="{ color: 'neutral', variant: 'naked' }"
-      />
+      >
+        <template #part="{ part }">
+          <span
+            v-if="part.type === 'text'"
+            class="agent-chat-message-text"
+          >
+            {{ part.text }}
+          </span>
+          <UCard
+            v-if="part.type === 'indicator'"
+            class="indicator-card"
+            variant="subtle"
+            :ui="{ body: 'p-2.5' }"
+          >
+            <div class="indicator-card-content">
+              <UIcon
+                class="indicator-card-icon"
+                name="i-lucide-code-xml"
+                aria-hidden="true"
+              />
+              <div class="indicator-card-copy">
+                <p>Generated indicator</p>
+                <span>Validated TypeScript · loaded in editor</span>
+              </div>
+            </div>
+          </UCard>
+        </template>
+      </UChatMessages>
       <div
         v-if="isStreaming"
         class="agent-chat-streaming"
@@ -330,6 +369,47 @@ function errorMessage(error: unknown): string {
   min-height: 0;
   flex: 1;
   overflow: auto;
+}
+
+.agent-chat-message-text {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.indicator-card {
+  max-width: min(100%, 280px);
+  margin-top: 8px;
+}
+
+.indicator-card-content {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.indicator-card-icon {
+  width: 16px;
+  height: 16px;
+  flex: 0 0 auto;
+  color: var(--text-muted);
+}
+
+.indicator-card-copy {
+  min-width: 0;
+}
+
+.indicator-card-copy p {
+  margin: 0;
+  color: var(--text-primary);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.indicator-card-copy span {
+  display: block;
+  margin-top: 3px;
+  color: var(--text-muted);
+  font-size: 11px;
 }
 
 .agent-chat-streaming {
