@@ -11,6 +11,8 @@ use serde::{
 use std::fmt;
 use std::time::Instant;
 
+const MAX_OUTPUT_ATTEMPTS: usize = 2;
+
 const SYSTEM_PROMPT: &str = r#"
 You are Interpreter, the first subagent in a system that only creates technical
 market indicators. Analyze the latest user message, using prior conversation only
@@ -80,9 +82,10 @@ impl<'de> Deserialize<'de> for InterpreterOutput {
                 M: MapAccess<'de>,
             {
                 let mut action = None::<String>;
-                let mut resolved_brief = None::<String>;
-                let mut input_kind = None::<InputKind>;
-                let mut reason = None::<String>;
+                // Defer branch-specific validation until the discriminator is known.
+                let mut resolved_brief = None::<serde_json::Value>;
+                let mut input_kind = None::<serde_json::Value>;
+                let mut reason = None::<serde_json::Value>;
 
                 while let Some(key) = map.next_key::<String>()? {
                     match key.as_str() {
@@ -99,16 +102,10 @@ impl<'de> Deserialize<'de> for InterpreterOutput {
                             resolved_brief = Some(map.next_value()?);
                         }
                         "input_kind" => {
-                            let next = map.next_value::<InputKind>()?;
-                            if let Some(current) = input_kind {
-                                if current != next {
-                                    return Err(de::Error::custom(
-                                        "conflicting duplicate field `input_kind`",
-                                    ));
-                                }
-                            } else {
-                                input_kind = Some(next);
+                            if input_kind.is_some() {
+                                return Err(de::Error::duplicate_field("input_kind"));
                             }
+                            input_kind = Some(map.next_value()?);
                         }
                         "reason" => {
                             if reason.is_some() {
@@ -126,29 +123,13 @@ impl<'de> Deserialize<'de> for InterpreterOutput {
                 }
 
                 match action.as_deref() {
-                    Some("create_indicator") => {
-                        if reason.is_some() {
-                            return Err(de::Error::custom(
-                                "`reason` is not valid for `create_indicator`",
-                            ));
-                        }
-                        Ok(InterpreterOutput::CreateIndicator {
-                            resolved_brief: resolved_brief
-                                .ok_or_else(|| de::Error::missing_field("resolved_brief"))?,
-                            input_kind: input_kind
-                                .ok_or_else(|| de::Error::missing_field("input_kind"))?,
-                        })
-                    }
-                    Some("reject_request") => {
-                        if resolved_brief.is_some() || input_kind.is_some() {
-                            return Err(de::Error::custom(
-                                "`resolved_brief` and `input_kind` are not valid for `reject_request`",
-                            ));
-                        }
-                        Ok(InterpreterOutput::RejectRequest {
-                            reason: reason.ok_or_else(|| de::Error::missing_field("reason"))?,
-                        })
-                    }
+                    Some("create_indicator") => Ok(InterpreterOutput::CreateIndicator {
+                        resolved_brief: required_field(resolved_brief, "resolved_brief")?,
+                        input_kind: required_field(input_kind, "input_kind")?,
+                    }),
+                    Some("reject_request") => Ok(InterpreterOutput::RejectRequest {
+                        reason: required_field(reason, "reason")?,
+                    }),
                     Some(_) => Err(de::Error::unknown_variant(
                         action.as_deref().unwrap_or_default(),
                         &["create_indicator", "reject_request"],
@@ -160,6 +141,15 @@ impl<'de> Deserialize<'de> for InterpreterOutput {
 
         deserializer.deserialize_map(InterpreterOutputVisitor)
     }
+}
+
+fn required_field<T, E>(value: Option<serde_json::Value>, field: &'static str) -> Result<T, E>
+where
+    T: serde::de::DeserializeOwned,
+    E: de::Error,
+{
+    let value = value.ok_or_else(|| E::missing_field(field))?;
+    serde_json::from_value(value).map_err(E::custom)
 }
 
 #[derive(Debug, Default, Clone, Copy, Deserialize, PartialEq, Eq)]
@@ -249,27 +239,49 @@ async fn interpret_inner(
             content: &message.content,
         })
         .collect::<Vec<_>>();
-    let output = llm
-        .complete_with_history(
-            "Interpreter",
-            SYSTEM_PROMPT,
-            &history,
-            &format!("User message:\n{}", prompt.trim()),
-            session,
-        )
-        .await?;
-    eprintln!(
-        "[indicator-agent] Interpreter response received ({} characters)",
-        output.chars().count()
-    );
-    let parsed: InterpreterOutput = match serde_json::from_str(strip_fence(&output))
-        .context("Interpreter did not return the required JSON")
-    {
-        Ok(parsed) => parsed,
-        Err(error) => {
-            eprintln!("[indicator-agent] Interpreter response parsing failed: {error:#}");
-            return Err(error);
+    let original_request = format!("User message:\n{}", prompt.trim());
+    let mut previous_error = None;
+    let parsed = 'attempts: {
+        for attempt in 1..=MAX_OUTPUT_ATTEMPTS {
+            let phase = if attempt == 1 {
+                "Interpreter"
+            } else {
+                "Interpreter/retry"
+            };
+            let request = if attempt == 1 {
+                original_request.clone()
+            } else {
+                format!(
+                    "{original_request}\n\nYour previous response did not match the required \
+                     JSON contract: {}. Return a complete corrected JSON object using exactly \
+                     one of the documented actions. Do not add Markdown or explanation.",
+                    previous_error.as_deref().unwrap_or("invalid output")
+                )
+            };
+            let output = llm
+                .complete_with_history(phase, SYSTEM_PROMPT, &history, &request, session)
+                .await?;
+            eprintln!(
+                "[indicator-agent] Interpreter response received on attempt {attempt} ({} characters)",
+                output.chars().count()
+            );
+            match serde_json::from_str(strip_fence(&output))
+                .context("Interpreter did not return the required JSON")
+            {
+                Ok(parsed) => break 'attempts parsed,
+                Err(error) if attempt < MAX_OUTPUT_ATTEMPTS => {
+                    eprintln!(
+                        "[indicator-agent] Interpreter response parsing failed on attempt {attempt}: {error:#}; retrying"
+                    );
+                    previous_error = Some(format!("{error:#}"));
+                }
+                Err(error) => {
+                    eprintln!("[indicator-agent] Interpreter response parsing failed: {error:#}");
+                    return Err(error).context("Interpreter returned invalid JSON after retrying");
+                }
+            }
         }
+        unreachable!("generation loop always returns or propagates an error")
     };
 
     match parsed {
@@ -346,6 +358,26 @@ mod tests {
                 if resolved_brief.contains("RSI")
         ));
 
+        let accept_with_irrelevant_reason: InterpreterOutput = serde_json::from_str(
+            r#"{"action":"create_indicator","input_kind":"natural_language","resolved_brief":"Indicator requirements: 14-period RSI using C.","reason":""}"#,
+        )
+        .unwrap();
+        assert!(matches!(
+            accept_with_irrelevant_reason,
+            InterpreterOutput::CreateIndicator { resolved_brief, .. }
+                if resolved_brief.contains("RSI")
+        ));
+
+        let accept_with_mistyped_irrelevant_reason: InterpreterOutput = serde_json::from_str(
+            r#"{"action":"create_indicator","input_kind":"natural_language","resolved_brief":"Indicator requirements: 14-period RSI using C.","reason":{"not":"used"}}"#,
+        )
+        .unwrap();
+        assert!(matches!(
+            accept_with_mistyped_irrelevant_reason,
+            InterpreterOutput::CreateIndicator { resolved_brief, .. }
+                if resolved_brief.contains("RSI")
+        ));
+
         let code_input: InterpreterOutput = serde_json::from_str(
             r#"{"action":"create_indicator","input_kind":"indicator_code","resolved_brief":"Indicator requirements: calculate a 14-period RSI using C."}"#,
         )
@@ -370,17 +402,10 @@ mod tests {
             } if resolved_brief.contains("RSI")
         ));
 
-        let repeated_input_kind: InterpreterOutput = serde_json::from_str(
+        let repeated_input_kind = serde_json::from_str::<InterpreterOutput>(
             r#"{"action":"create_indicator","input_kind":"natural_language","resolved_brief":"Indicator requirements: 14-period RSI using C.","input_kind":"natural_language"}"#,
-        )
-        .unwrap();
-        assert!(matches!(
-            repeated_input_kind,
-            InterpreterOutput::CreateIndicator {
-                input_kind: InputKind::NaturalLanguage,
-                ..
-            }
-        ));
+        );
+        assert!(repeated_input_kind.is_err());
 
         let conflicting_input_kind = serde_json::from_str::<InterpreterOutput>(
             r#"{"action":"create_indicator","input_kind":"natural_language","resolved_brief":"RSI","input_kind":"indicator_code"}"#,
@@ -393,6 +418,15 @@ mod tests {
         .unwrap();
         assert!(matches!(
             reject,
+            InterpreterOutput::RejectRequest { reason } if reason.contains("missing")
+        ));
+
+        let reject_with_irrelevant_accept_fields: InterpreterOutput = serde_json::from_str(
+            r#"{"action":"reject_request","reason":"The formula is missing","input_kind":null,"resolved_brief":{"unused":true}}"#,
+        )
+        .unwrap();
+        assert!(matches!(
+            reject_with_irrelevant_accept_fields,
             InterpreterOutput::RejectRequest { reason } if reason.contains("missing")
         ));
     }

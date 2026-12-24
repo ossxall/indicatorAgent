@@ -1,6 +1,7 @@
 chat:
   provider: opencode
   model: deepseek-v4.1-flash
+  timeout_seconds: 300
 
 implementation_memory:
   enabled: false

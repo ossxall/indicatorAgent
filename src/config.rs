@@ -17,11 +17,22 @@ pub(crate) struct Config {
     pub(crate) memory: MemoryConfig,
 }
 
-#[derive(Clone, Debug, Default, Deserialize)]
+#[derive(Clone, Debug, Deserialize)]
 #[serde(default)]
 pub(crate) struct ChatConfig {
     pub(crate) provider: Option<String>,
     pub(crate) model: Option<String>,
+    pub(crate) timeout_seconds: u64,
+}
+
+impl Default for ChatConfig {
+    fn default() -> Self {
+        Self {
+            provider: None,
+            model: None,
+            timeout_seconds: 300,
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -58,6 +69,9 @@ impl Default for ImplementationMemoryConfig {
 impl Config {
     pub(crate) fn from_env() -> Result<Self> {
         let file_config = read_file_config()?;
+        if file_config.chat.timeout_seconds == 0 {
+            bail!("chat.timeout_seconds must be greater than zero");
+        }
         let implementation_memory_enabled =
             implementation_memory_enabled_from_config(file_config.implementation_memory.enabled)?;
         let output_dir = env::var_os("INDICATOR_AGENT_OUTPUT_DIR")
@@ -264,12 +278,21 @@ mod tests {
 
     #[test]
     fn parses_chat_provider_and_model_from_yaml() {
-        let config: FileConfig =
-            serde_yaml_ng::from_str("chat:\n  provider: openrouter\n  model: openai/gpt-4.1\n")
-                .unwrap();
+        let config: FileConfig = serde_yaml_ng::from_str(
+            "chat:\n  provider: openrouter\n  model: openai/gpt-4.1\n  timeout_seconds: 300\n",
+        )
+        .unwrap();
 
         assert_eq!(config.chat.provider.as_deref(), Some("openrouter"));
         assert_eq!(config.chat.model.as_deref(), Some("openai/gpt-4.1"));
+        assert_eq!(config.chat.timeout_seconds, 300);
+    }
+
+    #[test]
+    fn chat_timeout_defaults_to_five_minutes() {
+        let config: FileConfig = serde_yaml_ng::from_str("{}").unwrap();
+
+        assert_eq!(config.chat.timeout_seconds, 300);
     }
 
     #[test]

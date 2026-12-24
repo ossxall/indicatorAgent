@@ -14,7 +14,6 @@ use std::{
 };
 
 const MAX_RESPONSE_BYTES: usize = 1_048_576;
-const DEFAULT_CHAT_TIMEOUT_SECONDS: u64 = 300;
 const DEFAULT_MAX_OUTPUT_TOKENS: u32 = 8_192;
 const SPEC_INDICATOR_MAX_OUTPUT_TOKENS: u32 = 100_000;
 const BABEL_AGENT_MAX_OUTPUT_TOKENS: u32 = 100_000;
@@ -45,22 +44,6 @@ fn optional_env(name: &str) -> Result<Option<String>> {
         Err(env::VarError::NotPresent) => Ok(None),
         Err(error) => Err(error).with_context(|| format!("could not read {name}")),
     }
-}
-
-fn chat_timeout() -> Result<Duration> {
-    let seconds = match env::var("INDICATOR_AGENT_CHAT_TIMEOUT_SECONDS") {
-        Ok(value) => value
-            .parse::<u64>()
-            .context("INDICATOR_AGENT_CHAT_TIMEOUT_SECONDS must be a positive integer")?,
-        Err(env::VarError::NotPresent) => DEFAULT_CHAT_TIMEOUT_SECONDS,
-        Err(error) => {
-            return Err(error).context("could not read INDICATOR_AGENT_CHAT_TIMEOUT_SECONDS");
-        }
-    };
-    if seconds == 0 {
-        bail!("INDICATOR_AGENT_CHAT_TIMEOUT_SECONDS must be greater than zero");
-    }
-    Ok(Duration::from_secs(seconds))
 }
 
 #[derive(Clone)]
@@ -116,7 +99,10 @@ pub(crate) struct ChatMessage<'a> {
 pub(crate) fn chat_configuration_summary(config: &ChatConfig) -> String {
     match configured_chat_provider_and_model(config) {
         Ok((provider, model)) => {
-            format!("  - chat_provider: {provider}\n  - chat_model: {model}")
+            format!(
+                "  - chat_provider: {provider}\n  - chat_model: {model}\n  - chat_timeout_seconds: {}",
+                config.timeout_seconds
+            )
         }
         Err(error) => format!(
             "  - chat_provider: unavailable\n  - chat_model: unavailable\n  - chat_configuration_error: {error:#}"
@@ -181,16 +167,17 @@ impl AiClient {
     pub(crate) fn from_env(config: &ChatConfig) -> Result<Self> {
         let (provider_name, model) = configured_chat_provider_and_model(config)?;
         let endpoint = optional_env("INDICATOR_AGENT_ENDPOINT")?;
+        let timeout = Duration::from_secs(config.timeout_seconds);
         let provider = match provider_name {
             "OpenCode" => ChatProvider::OpenCode(opencode::Connector::from_env(
                 endpoint.as_deref(),
                 Some(&model),
-                chat_timeout()?,
+                timeout,
             )?),
             "OpenRouter" => ChatProvider::OpenRouter(openrouter::Connector::from_env(
                 endpoint.as_deref(),
                 Some(&model),
-                chat_timeout()?,
+                timeout,
             )?),
             _ => unreachable!("configured_chat_provider_and_model validates the provider"),
         };

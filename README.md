@@ -27,8 +27,6 @@ export OPENCODE_API_KEY="..."
 # export INDICATOR_AGENT_ENDPOINT="https://opencode.ai/inference/openai/v1/chat/completions"
 # export INDICATOR_AGENT_OPENROUTER_ENDPOINT="https://openrouter.ai/api/v1/chat/completions"
 # export INDICATOR_AGENT_OPENROUTER_MODEL="deepseek/deepseek-v4.1-flash-1214"
-# Chat requests have a 300-second timeout by default and retry once on timeout:
-# export INDICATOR_AGENT_CHAT_TIMEOUT_SECONDS=300
 # To use OpenRouter, also set OPENROUTER_API_KEY and
 # INDICATOR_AGENT_PROVIDER=openrouter.
 # export INDICATOR_AGENT_OPENROUTER_MAX_OUTPUT_TOKENS=4096
@@ -52,6 +50,7 @@ implementation reuse and storage:
 chat:
   provider: opencode # opencode or openrouter
   model: deepseek-v4.1-flash
+  timeout_seconds: 300
 
 implementation_memory:
   enabled: true
