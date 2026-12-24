@@ -2522,6 +2522,7 @@ dependencies = [
  "anyhow",
  "axum",
  "futures-util",
+ "indicator_catalog_tool",
  "lancedb",
  "reqwest 0.13.5",
  "serde",
@@ -2531,6 +2532,10 @@ dependencies = [
  "tempfile",
  "tokio",
 ]
+
+[[package]]
+name = "indicator_catalog_tool"
+version = "0.1.0"
 
 [[package]]
 name = "io-uring"

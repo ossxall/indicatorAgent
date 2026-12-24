@@ -5,9 +5,14 @@ edition = "2024"
 rust-version = "1.95"
 description = "Generates and property-tests TypeScript market indicators."
 
+[workspace]
+members = ["src/tools/indicator_catalog"]
+resolver = "3"
+
 [dependencies]
 anyhow = "1"
 axum = "0.8"
+indicator_catalog_tool = { path = "src/tools/indicator_catalog" }
 futures-util = "0.3"
 lancedb = "0.42.1"
 reqwest = { version = "0.13", default-features = false, features = ["json", "rustls"] }

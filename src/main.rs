@@ -3,6 +3,7 @@ mod config;
 mod connectors;
 mod session;
 mod subagents;
+mod tools;
 mod workflow;
 
 use anyhow::{Context, Result};

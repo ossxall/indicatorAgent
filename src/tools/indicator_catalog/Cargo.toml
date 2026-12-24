@@ -1,0 +1,9 @@
+[package]
+name = "indicator_catalog_tool"
+version = "0.1.0"
+edition = "2024"
+publish = false
+description = "Read-only lookup tool for curated technical indicator definitions."
+
+[lib]
+path = "src/lib.rs"

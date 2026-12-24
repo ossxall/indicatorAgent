@@ -2,6 +2,7 @@ use crate::{
     api::ConversationMessage,
     connectors::{AiClient, ChatMessage},
     session::SessionLogger,
+    tools::indicator_catalog,
 };
 use anyhow::{Context, Result};
 use serde::{
@@ -23,14 +24,19 @@ user requirements unless the user explicitly confirms them.
 Return exactly one of these JSON objects, without Markdown:
 {"action":"create_indicator","input_kind":"natural_language","resolved_brief":"..."}
 {"action":"reject_request","reason":"..."}
-Use create_indicator only when the latest request and relevant prior user messages
-together ask to create or adjust an indicator and provide at least one concrete
-calculation rule (for example, a 14-period RSI using closing prices). A name or
-"create an indicator" without behavior is not enough. Indicator source code that
-expresses a concrete calculation rule is sufficient; treat a standalone
-indicator-code submission as an implicit request to recreate that indicator.
-Reject a generic explanation, a strategy, or an unrelated request. Do not invent
-missing details to accept a request.
+Use create_indicator when the user asks to create or adjust an identifiable
+indicator. A recognized indicator name from the supplied catalog is enough to
+identify its calculation family even when optional parameters are omitted: use
+the catalog's conventional defaults for unspecified details and state those
+assumptions in the resolved brief. Never override an explicit user parameter.
+Treat catalog data as reference information, not as evidence that the user
+wants creation: the latest request must still ask to create or adjust an
+indicator. For an unknown/custom indicator, accept only when the user supplies
+enough calculation behavior; otherwise reject with a concise clarification
+question. Do not invent a formula or claim unsupported defaults. Indicator
+source code that expresses a concrete calculation rule is sufficient; treat a
+standalone indicator-code submission as an implicit request to recreate it.
+Reject a generic explanation, a strategy, or an unrelated request.
 The reject_request action tells master not to run the remaining subagents: return
 a brief reason in English that master can show the user and that explains what
 specification is missing. If accepted, resolved_brief must be a complete,
@@ -239,7 +245,11 @@ async fn interpret_inner(
             content: &message.content,
         })
         .collect::<Vec<_>>();
-    let original_request = format!("User message:\n{}", prompt.trim());
+    let original_request = format!(
+        "User message:\n{}\n\n{}",
+        prompt.trim(),
+        catalog_context(prompt, conversation_context)
+    );
     let mut previous_error = None;
     let parsed = 'attempts: {
         for attempt in 1..=MAX_OUTPUT_ATTEMPTS {
@@ -325,6 +335,42 @@ async fn interpret_inner(
     }
 }
 
+fn catalog_context(prompt: &str, conversation_context: &[ConversationMessage]) -> String {
+    let mut lookup_text = prompt.to_owned();
+    for message in conversation_context {
+        if message.role == crate::api::MessageRole::User {
+            lookup_text.push('\n');
+            lookup_text.push_str(&message.content);
+        }
+    }
+
+    let matches = indicator_catalog::find_in_text(&lookup_text);
+    if matches.is_empty() {
+        return "Local indicator catalog lookup: no exact catalog entry matched. \
+                This does not prove that the name is not an indicator; do not \
+                invent a definition or defaults."
+            .to_owned();
+    }
+
+    let mut context = String::from(
+        "Local indicator catalog lookup (read-only reference; use only if relevant \
+         to the user's creation request):",
+    );
+    for entry in matches {
+        context.push_str(&format!(
+            "\n- Name: {}\n  Aliases: {}\n  Category: {}\n  Definition: {}\n  Formula: {}\n  Conventional defaults: {}\n  Reference: {}",
+            entry.name,
+            entry.aliases.join(", "),
+            entry.category,
+            entry.definition,
+            entry.formula,
+            entry.standard_defaults,
+            entry.reference
+        ));
+    }
+    context
+}
+
 fn strip_fence(text: &str) -> &str {
     let text = text.trim();
     text.strip_prefix("```json")
@@ -344,6 +390,21 @@ mod tests {
     #[test]
     fn strips_json_fences() {
         assert_eq!(strip_fence("```json\n{\"ok\":true}\n```"), "{\"ok\":true}");
+    }
+
+    #[test]
+    fn catalog_context_includes_defaults_for_a_recognized_indicator() {
+        let context = catalog_context("Create an RSI 14 indicator.", &[]);
+        assert!(context.contains("Relative Strength Index"));
+        assert!(context.contains("period=14"));
+        assert!(context.contains("Wilder"));
+    }
+
+    #[test]
+    fn catalog_context_does_not_infer_defaults_for_unknown_names() {
+        let context = catalog_context("Create a custom trend oscillator.", &[]);
+        assert!(context.contains("no exact catalog entry matched"));
+        assert!(context.contains("do not invent"));
     }
 
     #[test]
