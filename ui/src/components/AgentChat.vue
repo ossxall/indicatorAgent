@@ -1,5 +1,7 @@
 <script setup lang="ts">
-import { onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+
+const CHAT_STORAGE_KEY = 'indicator-agent.chat-sessions.v1'
 
 interface AgentMessage {
   id: string
@@ -8,6 +10,13 @@ interface AgentMessage {
     | { type: 'text'; text: string }
     | { type: 'indicator'; source: string }
   >
+}
+
+interface StoredChat {
+  id: string
+  title: string
+  updatedAt: string
+  messages: AgentMessage[]
 }
 
 type AgentStreamEvent =
@@ -22,16 +31,27 @@ interface ApiError {
 
 const input = ref('')
 const messages = ref<AgentMessage[]>([])
+const chats = ref<StoredChat[]>([])
+const activeChatId = ref('')
+const isHistoryOpen = ref(false)
 const isStreaming = ref(false)
 const streamStatus = ref('')
 const connectionStatus = ref('Connecting…')
 let activeRequest: AbortController | undefined
+
+const sortedChats = computed(() =>
+  [...chats.value].sort(
+    (first, second) => Date.parse(second.updatedAt) - Date.parse(first.updatedAt),
+  ),
+)
 
 const emit = defineEmits<{
   'generated-source': [source: string]
 }>()
 
 onMounted(async () => {
+  restoreChats()
+
   try {
     const response = await fetch('/api/health')
     if (!response.ok) throw new Error(`Agent returned HTTP ${response.status}.`)
@@ -43,6 +63,143 @@ onMounted(async () => {
 
 onBeforeUnmount(() => activeRequest?.abort())
 
+function restoreChats(): void {
+  try {
+    const stored = localStorage.getItem(CHAT_STORAGE_KEY)
+    if (stored) {
+      const state: unknown = JSON.parse(stored)
+      if (isStoredChatState(state)) {
+        chats.value = state.chats
+        const restoredChat =
+          chats.value.find((chat) => chat.id === state.activeChatId) ?? sortedChats.value[0]
+        if (restoredChat) {
+          activeChatId.value = restoredChat.id
+          messages.value = restoredChat.messages
+          persistChats()
+          return
+        }
+      }
+    }
+  } catch (error) {
+    console.warn('Could not restore chat history from local storage.', error)
+  }
+
+  createNewChat()
+}
+
+function isStoredChatState(
+  value: unknown,
+): value is { activeChatId: string; chats: StoredChat[] } {
+  if (!value || typeof value !== 'object') return false
+  const state = value as { activeChatId?: unknown; chats?: unknown }
+  return (
+    typeof state.activeChatId === 'string' &&
+    Array.isArray(state.chats) &&
+    state.chats.every(isStoredChat)
+  )
+}
+
+function isStoredChat(value: unknown): value is StoredChat {
+  if (!value || typeof value !== 'object') return false
+  const chat = value as Partial<StoredChat>
+  return (
+    typeof chat.id === 'string' &&
+    typeof chat.title === 'string' &&
+    typeof chat.updatedAt === 'string' &&
+    Array.isArray(chat.messages) &&
+    chat.messages.every(isAgentMessage)
+  )
+}
+
+function isAgentMessage(value: unknown): value is AgentMessage {
+  if (!value || typeof value !== 'object') return false
+  const message = value as Partial<AgentMessage>
+  return (
+    typeof message.id === 'string' &&
+    (message.role === 'user' || message.role === 'assistant') &&
+    Array.isArray(message.parts) &&
+    message.parts.every(
+      (part) =>
+        !!part &&
+        typeof part === 'object' &&
+        ((part.type === 'text' && typeof part.text === 'string') ||
+          (part.type === 'indicator' && typeof part.source === 'string')),
+    )
+  )
+}
+
+function createNewChat(): void {
+  if (isStreaming.value) return
+
+  const chat: StoredChat = {
+    id: crypto.randomUUID(),
+    title: 'New chat',
+    updatedAt: new Date().toISOString(),
+    messages: [],
+  }
+  chats.value.unshift(chat)
+  activeChatId.value = chat.id
+  messages.value = []
+  input.value = ''
+  isHistoryOpen.value = false
+  persistChats()
+}
+
+function restoreChat(chat: StoredChat): void {
+  if (isStreaming.value) return
+
+  activeChatId.value = chat.id
+  messages.value = chat.messages
+  input.value = ''
+  isHistoryOpen.value = false
+  persistChats()
+}
+
+function saveActiveChat(): void {
+  const chat = chats.value.find((savedChat) => savedChat.id === activeChatId.value)
+  if (!chat) return
+
+  chat.messages = messages.value
+  chat.updatedAt = new Date().toISOString()
+  const firstUserMessage = messages.value.find((message) => message.role === 'user')
+  if (firstUserMessage) {
+    const firstText = firstUserMessage.parts
+      .filter((part): part is Extract<(typeof firstUserMessage.parts)[number], { type: 'text' }> =>
+        part.type === 'text',
+      )
+      .map((part) => part.text)
+      .join(' ')
+      .replace(/\s+/g, ' ')
+      .trim()
+    if (firstText) {
+      chat.title = firstText.length > 48 ? `${firstText.slice(0, 48).trimEnd()}…` : firstText
+    }
+  }
+  persistChats()
+}
+
+function persistChats(): void {
+  try {
+    localStorage.setItem(
+      CHAT_STORAGE_KEY,
+      JSON.stringify({ activeChatId: activeChatId.value, chats: chats.value }),
+    )
+  } catch (error) {
+    console.warn('Could not save chat history to local storage.', error)
+  }
+}
+
+function getAgentConversation(): Array<{ role: AgentMessage['role']; content: string }> {
+  return messages.value.map((message) => ({
+    role: message.role,
+    content: message.parts
+      .map((part) =>
+        part.type === 'text' ? part.text : `Generated indicator source:\n${part.source}`,
+      )
+      .join('\n\n'),
+  }))
+}
+
 async function submitMessage(): Promise<void> {
   const text = input.value.trim()
   if (!text || isStreaming.value) return
@@ -52,6 +209,7 @@ async function submitMessage(): Promise<void> {
     role: 'user',
     parts: [{ type: 'text', text }],
   })
+  saveActiveChat()
   input.value = ''
   isStreaming.value = true
   streamStatus.value = 'Starting the agent…'
@@ -65,15 +223,7 @@ async function submitMessage(): Promise<void> {
         'content-type': 'application/json',
       },
       body: JSON.stringify({
-        messages: messages.value.map((message) => ({
-          role: message.role,
-          content: message.parts
-            .filter((part): part is Extract<(typeof message.parts)[number], { type: 'text' }> =>
-              part.type === 'text',
-            )
-            .map((part) => part.text)
-            .join('\n'),
-        })),
+        messages: getAgentConversation(),
       }),
       signal: activeRequest.signal,
     })
@@ -138,6 +288,7 @@ function appendAssistantMessage(text: string, indicatorSource?: string): void {
     role: 'assistant',
     parts,
   })
+  saveActiveChat()
 }
 
 async function readServerSentEvents(
@@ -208,10 +359,59 @@ function errorMessage(error: unknown): string {
   <section class="agent-chat" aria-label="AI agent chat">
     <header class="agent-chat-header">
       <h3>AI agent</h3>
-      <span class="agent-chat-status" :class="{ 'agent-chat-status--streaming': isStreaming }">
-        <span class="agent-chat-status-dot" aria-hidden="true"></span>
-        {{ isStreaming ? 'Working' : connectionStatus }}
-      </span>
+      <div class="agent-chat-header-actions">
+        <UButton
+          icon="i-lucide-plus"
+          size="xs"
+          color="neutral"
+          variant="ghost"
+          aria-label="Create a new chat"
+          title="Create a new chat"
+          :disabled="isStreaming"
+          @click="createNewChat"
+        />
+        <UPopover
+          v-model:open="isHistoryOpen"
+          :content="{ align: 'end', side: 'bottom', sideOffset: 6 }"
+          :ui="{ content: 'w-72 p-2' }"
+        >
+          <UButton
+            icon="i-lucide-history"
+            size="xs"
+            color="neutral"
+            variant="ghost"
+            aria-label="Restore a previous chat"
+            title="Restore a previous chat"
+            :disabled="isStreaming"
+          />
+
+          <template #content>
+            <div class="chat-history">
+              <h4>Previous chats</h4>
+              <p v-if="sortedChats.length === 0" class="chat-history-empty">
+                No saved chats yet.
+              </p>
+              <UButton
+                v-for="chat in sortedChats"
+                :key="chat.id"
+                class="chat-history-item"
+                color="neutral"
+                variant="ghost"
+                block
+                :aria-current="chat.id === activeChatId ? 'page' : undefined"
+                @click="restoreChat(chat)"
+              >
+                <span class="chat-history-title">{{ chat.title }}</span>
+                <span class="chat-history-count">{{ chat.messages.length }}</span>
+              </UButton>
+            </div>
+          </template>
+        </UPopover>
+        <span class="agent-chat-status" :class="{ 'agent-chat-status--streaming': isStreaming }">
+          <span class="agent-chat-status-dot" aria-hidden="true"></span>
+          {{ isStreaming ? 'Working' : connectionStatus }}
+        </span>
+      </div>
     </header>
 
     <div class="agent-chat-content">
@@ -313,6 +513,52 @@ function errorMessage(error: unknown): string {
   color: var(--text-primary);
   font-size: 12px;
   font-weight: 600;
+}
+
+.agent-chat-header-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.chat-history {
+  display: flex;
+  max-height: 320px;
+  flex-direction: column;
+  gap: 4px;
+  overflow: auto;
+}
+
+.chat-history h4 {
+  margin: 4px 8px 8px;
+  color: var(--text-primary);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.chat-history-empty {
+  margin: 4px 8px 8px;
+  color: var(--text-muted);
+  font-size: 12px;
+}
+
+.chat-history-item {
+  justify-content: flex-start;
+  text-align: left;
+}
+
+.chat-history-title {
+  min-width: 0;
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.chat-history-count {
+  flex: 0 0 auto;
+  color: var(--text-muted);
+  font-size: 10px;
 }
 
 .agent-chat-status {
