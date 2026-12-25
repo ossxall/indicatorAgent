@@ -589,6 +589,12 @@ fn validate_generated_files(project_root: &Path, output_directory: &Path) -> Res
     if !has_implementation {
         bail!("OpenCode finished without generating a TypeScript implementation");
     }
+    if !paths
+        .iter()
+        .any(|path| path == &output_directory.join("visual.ts"))
+    {
+        bail!("OpenCode finished without generating the required visual.ts module");
+    }
     if !paths.iter().any(|path| {
         path.file_name()
             .and_then(|name| name.to_str())
@@ -733,6 +739,11 @@ mod tests {
             "import test from 'node:test';\n",
         )
         .unwrap();
+        fs::write(
+            output_directory.join("visual.ts"),
+            "export const visual = true;\n",
+        )
+        .unwrap();
         let config = OpenCodeServerConfig {
             server_url: Some(format!("http://{address}")),
             server_password: None,
@@ -761,7 +772,8 @@ mod tests {
             result.generated_files,
             [
                 "sessions/run-1/indicator/index.test.ts",
-                "sessions/run-1/indicator/index.ts"
+                "sessions/run-1/indicator/index.ts",
+                "sessions/run-1/indicator/visual.ts"
             ]
         );
         let request = state.create_request.lock().await.clone().unwrap();
@@ -840,7 +852,7 @@ mod tests {
     }
 
     #[test]
-    fn requires_typescript_implementation_and_test_files() {
+    fn requires_typescript_implementation_visual_module_and_test_files() {
         let project_root = tempfile::tempdir().unwrap();
         let output_directory = project_root.path().join("indicator");
         fs::create_dir_all(&output_directory).unwrap();
@@ -854,12 +866,19 @@ mod tests {
             "import test from 'node:test';\n",
         )
         .unwrap();
+        assert!(validate_generated_files(project_root.path(), &output_directory).is_err());
+        fs::write(
+            output_directory.join("visual.ts"),
+            "export const visual = true;\n",
+        )
+        .unwrap();
         assert_eq!(
             validate_generated_files(project_root.path(), &output_directory).unwrap(),
             [
                 "indicator/README.md",
                 "indicator/index.test.ts",
-                "indicator/index.ts"
+                "indicator/index.ts",
+                "indicator/visual.ts"
             ]
         );
     }

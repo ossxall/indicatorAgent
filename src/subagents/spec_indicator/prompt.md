@@ -75,6 +75,7 @@ There is no closed or predefined visual primitive catalog. Select or define the 
 
 Visual rules:
 
+- Every indicator must have at least one visible visual primitive, even when its visualization is basic. Do not mark the Visual Specification `None`. Choose a visual that communicates the indicator's output semantics; do not add decorative visuals without justification.
 - Every declared output attribute must map to at least one visual primitive. Include an explicit mapping table in **Visual Specification**. An output may map to multiple primitives when that is necessary to communicate its meaning; do not omit any output attribute from the mapping.
 - Treat internal intermediate values as calculation details, not output attributes, unless they are exposed as outputs. Do not create output attributes solely to justify decorative visuals.
 - Derive the primitive type from the output's meaning and data shape: for example, a continuous numeric series may be represented as a line, a per-bar magnitude as a histogram, a range as a band, and a discrete event as a marker or annotation. These are examples, not mandatory mappings.
@@ -247,7 +248,7 @@ State only implementation-relevant facts not already clear from the specificatio
 - [ ] Formula and initialization are precise; required pseudocode has no undefined variables or ambiguous indexing.
 - [ ] No-lookahead behavior is specified; confirmation delay and repainting are described when applicable.
 - [ ] Invalid and non-finite input behavior is explicit; no value is silently coerced to zero.
-- [ ] Every declared output attribute maps to at least one fully specified visual primitive; no closed primitive catalog was assumed.
+- [ ] Every indicator has at least one fully specified visible visual primitive, and every declared output attribute maps to at least one primitive; no closed primitive catalog was assumed.
 - [ ] At least three reproducible acceptance tests cover normal behavior, warm-up, and an edge case.
 - [ ] Assumptions, open issues, and sources are honest, explicit, and non-contradictory.
 - [ ] The document is self-contained, technically precise, and written entirely in English.
