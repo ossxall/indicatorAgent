@@ -140,10 +140,6 @@ impl SessionLogger {
         self.persist_to(Path::new("sessions"))
     }
 
-    pub(crate) fn prepare_indicator_output_dir(&self) -> std::io::Result<PathBuf> {
-        self.prepare_indicator_output_dir_in(Path::new("sessions"))
-    }
-
     pub(crate) fn write_spec(&self, specification: &str) -> std::io::Result<PathBuf> {
         self.write_spec_in(Path::new("sessions"), specification)
     }
@@ -158,18 +154,6 @@ impl SessionLogger {
             return Err(error);
         }
         Ok(spec_path)
-    }
-
-    fn prepare_indicator_output_dir_in(&self, sessions_root: &Path) -> std::io::Result<PathBuf> {
-        fs::create_dir_all(sessions_root)?;
-        let session_dir = sessions_root.join(self.id());
-        create_private_directory(&session_dir)?;
-        let indicator_dir = session_dir.join("indicator");
-        if let Err(error) = fs::create_dir(&indicator_dir) {
-            let _ = fs::remove_dir(&session_dir);
-            return Err(error);
-        }
-        Ok(indicator_dir)
     }
 
     fn persist_to(&self, sessions_root: &Path) -> std::io::Result<PathBuf> {
@@ -313,22 +297,22 @@ mod tests {
         let session = SessionLogger::new();
         let id = session.id();
         session.record(
-            "specBuilder",
+            "specIndicator",
             "completed",
             Some(2),
             Some(Duration::from_millis(27)),
             None,
-            Some("complete </script> generated source".to_owned()),
+            Some("complete </script> generated specification".to_owned()),
             None,
         );
         session.record(
-            "specBuilder/validation",
+            "master",
             "failed",
             Some(5),
             None,
             None,
             None,
-            Some("complete compiler diagnostic with context".to_owned()),
+            Some("complete diagnostic with context".to_owned()),
         );
         session.record_with_fields(
             "future_stage",
@@ -351,11 +335,11 @@ mod tests {
         assert_eq!(saved["status"], "succeeded");
         assert_eq!(
             saved["events"][0]["output"],
-            "complete </script> generated source"
+            "complete </script> generated specification"
         );
         assert_eq!(
             saved["events"][1]["error"],
-            "complete compiler diagnostic with context"
+            "complete diagnostic with context"
         );
         assert_eq!(saved["events"][2]["custom_metric"], 42);
         assert_eq!(saved["events"][2]["context"]["tags"][1], "log");
@@ -369,7 +353,7 @@ mod tests {
         let (embedded_json, _) = embedded_json.split_once("</script>").unwrap();
         let embedded: serde_json::Value = serde_json::from_str(embedded_json).unwrap();
         assert_eq!(embedded, saved);
-        assert!(timeline.contains(r"\u003c/script> generated source"));
+        assert!(timeline.contains(r"\u003c/script> generated specification"));
         assert_eq!(fs::read_dir(path.parent().unwrap()).unwrap().count(), 2);
 
         #[cfg(unix)]
@@ -408,43 +392,6 @@ mod tests {
         assert_eq!(fs::read(session_dir.join("existing")).unwrap(), b"keep");
         assert_eq!(fs::read_dir(root.path()).unwrap().count(), 1);
         assert_eq!(fs::read_dir(&session_dir).unwrap().count(), 1);
-    }
-
-    #[test]
-    fn persists_session_logs_alongside_generated_indicator_code() {
-        let root = tempfile::tempdir().unwrap();
-        let session = SessionLogger::new();
-        let session_id = session.id();
-        let indicator_dir = session
-            .prepare_indicator_output_dir_in(root.path())
-            .unwrap();
-        fs::write(
-            indicator_dir.join("rsi.js"),
-            "export const calculate = () => [];",
-        )
-        .unwrap();
-        fs::write(
-            indicator_dir.join("rsi.ts"),
-            "export const calculate = () => [];",
-        )
-        .unwrap();
-        session.persist_to(root.path()).unwrap();
-        let session_dir = root.path().join(session_id);
-
-        assert!(
-            fs::read_to_string(session_dir.join("session.json"))
-                .unwrap()
-                .contains("\"session_id\"")
-        );
-        assert_eq!(
-            fs::read_to_string(session_dir.join("indicator/rsi.js")).unwrap(),
-            "export const calculate = () => [];"
-        );
-        assert_eq!(
-            fs::read_to_string(session_dir.join("indicator/rsi.ts")).unwrap(),
-            "export const calculate = () => [];"
-        );
-        assert!(session_dir.join("timeline.html").is_file());
     }
 
     #[test]

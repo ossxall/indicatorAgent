@@ -1,16 +1,15 @@
 # indicatorAgent
 
-Rust AI agent that turns a natural-language specification into a TypeScript
-indicator, validates its inputs and parameters with Zod, checks it with
-`fast-check` property tests, and saves the files only if every test passes.
+Rust AI agent that turns a natural-language indicator request into a complete
+Markdown technical specification. If the request includes indicator source code,
+it also translates the calculation as context for that specification.
 
 ## Requirements
 
 - Rust 1.95 or later (edition 2024)
-- Node.js 22.14 or later and npm
 - Credentials for the selected chat provider: OpenCode (`OPENCODE_API_KEY`) or
-  OpenRouter (`OPENROUTER_API_KEY`). OpenCode is also required for Qwen
-  embeddings.
+  OpenRouter (`OPENROUTER_API_KEY`).
+- Node.js 22.14 or later and npm, if using the web UI.
 
 ## Configuration
 
@@ -30,103 +29,43 @@ export OPENCODE_API_KEY="..."
 # To use OpenRouter, also set OPENROUTER_API_KEY and
 # INDICATOR_AGENT_PROVIDER=openrouter.
 # export INDICATOR_AGENT_OPENROUTER_MAX_OUTPUT_TOKENS=4096
-export INDICATOR_AGENT_OUTPUT_DIR="sessions/indicator"
-# Optional embeddings; the defaults match /example:
-export INDICATOR_AGENT_EMBEDDING_ENDPOINT="https://opencode.ai/inference/openai/v1/embeddings"
-export INDICATOR_AGENT_EMBEDDING_MODEL="qwen3-embedding-8b"
-export INDICATOR_AGENT_EMBEDDING_REVISION="opencode-current"
-export INDICATOR_AGENT_EMBEDDING_DIMENSIONS=4096
-# Local LanceDB databases:
-export INDICATOR_AGENT_KNOWLEDGE_DB="data/knowledge.lancedb"
-export INDICATOR_AGENT_IMPLEMENTATION_MEMORY_DB="data/implementation_memory.lancedb"
-# For debugging only; defaults to false:
-export INDICATOR_AGENT_DEBUG_SAVE_SPEC=false
 ```
 
-The root `config.yaml` controls chat model selection and successful
-implementation reuse and storage:
+The root `config.yaml` controls chat model selection:
 
 ```yaml
 chat:
   provider: opencode # opencode or openrouter
   model: deepseek-v4.1-flash
   timeout_seconds: 300
-
-implementation_memory:
-  enabled: true
 ```
 
-Set `enabled` to `false` to disable both retrieval and storage of
-`implementation_memory`. The optional `INDICATOR_AGENT_IMPLEMENTATION_MEMORY_ENABLED`
-environment variable overrides the YAML value. `INDICATOR_AGENT_PROVIDER` and
-`INDICATOR_AGENT_MODEL` override the `chat` values; the provider-specific model
-variables also override `chat.model`.
+`INDICATOR_AGENT_PROVIDER` and `INDICATOR_AGENT_MODEL` override the `chat`
+values; provider-specific model variables also override `chat.model`.
 
-`src/connectors/` provides the normalized internal chat and embeddings API.
+`src/connectors/` provides the normalized internal chat API.
 The default chat provider is OpenCode and the default model is DeepSeek V4.1
 Flash; select the provider and model in `config.yaml` or through the environment.
 For example, OpenCode supports `deepseek-v4.1-flash` and `gpt-6-luna`.
 OpenRouter defaults to `deepseek/deepseek-v4.1-flash-1214`, as in `/example/`.
 `INDICATOR_AGENT_ENDPOINT` overrides the active provider's endpoint;
 `INDICATOR_AGENT_OPENCODE_ENDPOINT` and
-`INDICATOR_AGENT_OPENROUTER_ENDPOINT` configure each adapter separately. All
-stages of the master agent and its subagents use the same chat API. Embeddings
-are sent to OpenCode with Qwen (`qwen3-embedding-8b`) through the connectors API,
-independently of the chat provider. Requests include the user prompt and the
-stages needed to generate and repair the indicator.
-At startup, `memory_admin` scans `src/memory/precharged`, computes a SHA-256 hash
-for each TypeScript file, and indexes new or modified files in the LanceDB
-`knowledge` table. Vectors use OpenCode's `qwen3-embedding-8b`, 4096 dimensions,
-and revision `opencode-current`, as in `/example`. Unchanged files are not sent
-for embedding again; model, revision, or chunk-format changes trigger the
-corresponding reindexing. Deleted files are removed from the index after a
-successful synchronization. The overrides `INDICATOR_AGENT_EMBEDDING_REVISION`,
-`INDICATOR_AGENT_EMBEDDING_DIMENSIONS` and
-`INDICATOR_AGENT_EMBEDDING_TIMEOUT_SECONDS` are supported; their defaults are
-the values above and 30 seconds, respectively.
+`INDICATOR_AGENT_OPENROUTER_ENDPOINT` configure each adapter separately. The
+active workflow uses this chat API for the `Interpreter`, optional `BabelAgent`
+translation, and `specIndicator` stages. Knowledge indexing and implementation
+memory modules remain in the repository but are not invoked by the current
+workflow.
 
-The local LanceDB database defaults to `data/knowledge.lancedb`; change it with
-`INDICATOR_AGENT_KNOWLEDGE_DB`. After expanding the specification,
-`memory_admin` searches for similar fragments and passes them to `specBuilder` as
-untrusted references. Curated code is sent to the embeddings endpoint during
-initial indexing and whenever it changes; each search also sends the indicator
-specification. If indexing or search fails, the agent continues without that
-context. `data/knowledge.lancedb/` is excluded from Git.
-
-Successful implementation memory is independent: it uses the
-`data/implementation_memory.lancedb` database, configurable with
-`INDICATOR_AGENT_IMPLEMENTATION_MEMORY_DB`. It shares no database, tables, or
-records with `knowledge`. After specification expansion, `memory_admin` searches
-for prior cases by embedding and contract. If the contract matches, it retrieves
-the saved specification, TypeScript, and tests; `specBuilder` recompiles and
-reruns the tests before reusing them. If only a similar case exists, it is
-provided as an untrusted reference and code is generated and validated for the
-current request. A new experience is stored only after the tests pass and the
-artifacts are saved. Each record contains the specification, TypeScript, tests,
-hashes, and validation metadata; it does not retain the original prompt or full
-sessions. JavaScript is recompiled. A failure in this memory does not prevent
-indicator generation or affect `knowledge`.
-
-`data/implementation_memory.lancedb/` is also excluded from Git.
-With `INDICATOR_AGENT_DEBUG_SAVE_SPEC=true`, `master` saves the expanded
-specification as `spec.json` in the indicator directory immediately after
-generating it. The default is `false`; enabling it does not change validation or
-the saving of code and tests. If files for that indicator already exist, the
-specification and generated artifacts are replaced when a new version is saved.
-
-The agent reports progress to `stderr`: subagent stages and decisions, response
-sizes, timings, validations, executed commands, and bounded diagnostics when a
-test fails. It does not print the API key or the full contents of model prompts
-or responses.
+The agent reports progress to `stderr`, including stage changes, timings, and
+bounded diagnostics. It does not print the API key or full model prompts or
+responses.
 
 Each run receives a `session_id`. On completion, all events are saved to
 `sessions/<session_id>/session.json` and a copy of `src/report/report.html` is
 saved as `sessions/<session_id>/timeline.html`, whether the run succeeds, is
-rejected, or fails. The session file includes the prompt, outputs generated at
-each stage, and full diagnostics; it does not include the API key. It also
-records the `memory_admin` process: scanning, changed/unchanged/deleted files,
-batches and embedding results, and searches with duration, count, and fragment
-paths. Source content and vectors are not saved in these events. On Unix, the
+rejected, or fails. A successful specification is saved as
+`sessions/<session_id>/spec.md`. The session file includes the prompt, generated
+outputs, and diagnostics; it does not include the API key. On Unix, the
 directory and its files are created with private permissions; `sessions/` is
 excluded from Git. Events are kept in memory and persisted at the end of the
 workflow.
@@ -165,8 +104,7 @@ npm --prefix ui run dev
 ```
 
 Open `http://127.0.0.1:5173`. Chat requests run through the agent API on port
-`3001`. For chat requests, the agent writes the generated indicator artifacts
-directly to `sessions/<session_id>/indicator` (without installed dependencies).
+`3001`; successful requests save the generated specification in that session.
 The API serves session timelines but does not expose session JSON.
 
 ## Usage
@@ -181,35 +119,11 @@ You can also enter the prompt through standard input:
 cargo run
 ```
 
-The `master` coordinates the `Interpreter`, `BabelAgent`, `specIndicator`,
-`memory_admin`, and `specBuilder` subagents under
-`src/subagents/`.
-`Interpreter` rejects requests that do not ask for an indicator or lack a
-minimum specification. If the latest request is indicator source code rather
-than a natural-language request, `BabelAgent` translates it into Python in one
-call and provides that translation as context to `specIndicator`.
-`specIndicator` creates only the calculation contract: supported `O`, `H`, `L`,
-`C`, `V`, or `T` inputs, output and algorithm definitions, Zod schemas, inferred
-TypeScript types, and exactly three `fc.property(...)` properties with explicit
-code. `specBuilder` receives that contract, generates the calculation module,
-validates it with `/compiler`, and runs the property tests. The calculation
-property tests run in an isolated environment with deterministic checks.
-Each indicator must also pass a test with 5,000 deterministic OHLCV bars. The
-calculation stage allows up to five attempts.
-
-Indicators must export `calculate(input)` and return a series of numbers or
-`null` (for example, during the warm-up period). Validated files are saved under
-`sessions/indicator/` by default (or in the directory configured by
-`INDICATOR_AGENT_OUTPUT_DIR`). Each indicator is stored in its own folder with
-the calculation TypeScript/JavaScript, a `.contract.ts` file containing the
-validated calculation module, tests, a `package.json`, and a `tsconfig.json`.
-The calculation output is `(number | null)[]`.
-
-To rerun the tests from the indicator directory:
-
-```sh
-npm install --ignore-scripts
-npm test
-```
+The `master` routes requests through `Interpreter`, which can reject requests
+that are not sufficiently specified indicator requests. If the request contains
+indicator source code, `BabelAgent` translates its calculations and passes that
+translation as context. `specIndicator` then creates a complete Markdown
+specification. The current workflow does not generate or validate
+implementation code.
 
 GNU GPL V3.0 only.

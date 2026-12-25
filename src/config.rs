@@ -11,8 +11,6 @@ const DEFAULT_EMBEDDING_REVISION: &str = "opencode-current";
 const DEFAULT_EMBEDDING_DIMENSIONS: usize = 4096;
 
 pub(crate) struct Config {
-    pub(crate) output_dir: PathBuf,
-    pub(crate) debug_save_spec: bool,
     pub(crate) chat: ChatConfig,
     pub(crate) memory: MemoryConfig,
 }
@@ -74,18 +72,6 @@ impl Config {
         }
         let implementation_memory_enabled =
             implementation_memory_enabled_from_config(file_config.implementation_memory.enabled)?;
-        let output_dir = env::var_os("INDICATOR_AGENT_OUTPUT_DIR")
-            .map(PathBuf::from)
-            .unwrap_or_else(|| "sessions/indicator".into());
-        let debug_save_spec = match env::var("INDICATOR_AGENT_DEBUG_SAVE_SPEC") {
-            Ok(value) => parse_bool(&value).with_context(
-                || "INDICATOR_AGENT_DEBUG_SAVE_SPEC must be true/false, yes/no, on/off, or 1/0",
-            )?,
-            Err(env::VarError::NotPresent) => false,
-            Err(error) => {
-                return Err(error).context("could not read INDICATOR_AGENT_DEBUG_SAVE_SPEC");
-            }
-        };
         let embedding_endpoint = env_string(
             "INDICATOR_AGENT_EMBEDDING_ENDPOINT",
             DEFAULT_EMBEDDING_ENDPOINT,
@@ -136,8 +122,6 @@ impl Config {
             );
         }
         Ok(Self {
-            output_dir,
-            debug_save_spec,
             chat: file_config.chat,
             memory: MemoryConfig {
                 embedding_endpoint,
@@ -154,9 +138,7 @@ impl Config {
 
     pub(crate) fn summary(&self) -> String {
         format!(
-            "  - output_dir: {}\n  - save_spec: {}\n  - knowledge_database: {}\n  - implementation_memory_database: {}\n  - implementation_memory_enabled: {}\n  - embedding_model: {}\n  - embedding_revision: {}\n  - embedding_dimensions: {}\n  - embedding_timeout_seconds: {}",
-            self.output_dir.display(),
-            self.debug_save_spec,
+            "  - knowledge_database: {}\n  - implementation_memory_database: {}\n  - implementation_memory_enabled: {}\n  - embedding_model: {}\n  - embedding_revision: {}\n  - embedding_dimensions: {}\n  - embedding_timeout_seconds: {}",
             self.memory.database_path.display(),
             self.memory.implementation_memory_database_path.display(),
             self.memory.implementation_memory_enabled,
