@@ -3,7 +3,10 @@ import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { ChartGenerator, type ChartDocument, type OHLCV } from "open-charts";
 import { createOHLCV } from "../utils.js";
-import type { CompileResponse } from "./types.js";
+import type {
+  CompileResponse,
+  SourceValidationResponse,
+} from "./types.js";
 
 const OHLCV_BAR_COUNT = 1_000;
 const MAX_SOURCE_LENGTH = 200_000;
@@ -156,6 +159,87 @@ export async function compileContract(
   } catch (error) {
     return failure(errorMessage(error), options);
   }
+}
+
+export function validateCalculationModule(source: string): SourceValidationResponse {
+  if (typeof source !== "string" || source.trim().length === 0) {
+    return { ok: false, errors: ["Calculation source must not be empty."] };
+  }
+  if (source.length > MAX_SOURCE_LENGTH) {
+    return {
+      ok: false,
+      errors: [`Calculation source exceeds ${MAX_SOURCE_LENGTH} characters.`],
+    };
+  }
+
+  const sourceFile = ts.createSourceFile(
+    "calculation.ts",
+    source,
+    ts.ScriptTarget.Latest,
+    true,
+    ts.ScriptKind.TS,
+  );
+
+  const imports = sourceFile.statements.filter(
+    (statement) =>
+      ts.isImportDeclaration(statement) ||
+      ts.isImportEqualsDeclaration(statement),
+  );
+  if (
+    imports.some(
+      (statement) =>
+        !ts.isImportDeclaration(statement) || !isZodImport(statement),
+    )
+  ) {
+    return {
+      ok: false,
+      errors: [
+        "Only `import { z } from \"zod\"` is allowed in a calculation module.",
+      ],
+    };
+  }
+  if (containsDynamicImport(sourceFile)) {
+    return {
+      ok: false,
+      errors: ["Dynamic imports are not allowed in a calculation module."],
+    };
+  }
+
+  const exportsCalculate = sourceFile.statements.some(
+    (statement) =>
+      ts.isFunctionDeclaration(statement) &&
+      statement.name?.text === "calculate" &&
+      statement.modifiers?.some(
+        (modifier) => modifier.kind === ts.SyntaxKind.ExportKeyword,
+      ),
+  );
+  if (!exportsCalculate) {
+    return {
+      ok: false,
+      errors: ["Calculation module must export a calculate function."],
+    };
+  }
+
+  const transpiled = ts.transpileModule(source, {
+    fileName: "calculation.ts",
+    reportDiagnostics: true,
+    compilerOptions: {
+      target: ts.ScriptTarget.ES2022,
+      module: ts.ModuleKind.ESNext,
+      strict: true,
+    },
+  });
+  const transpileErrors = (transpiled.diagnostics ?? [])
+    .filter((diagnostic) => diagnostic.category === ts.DiagnosticCategory.Error)
+    .map(formatDiagnostic);
+  if (transpileErrors.length > 0) {
+    return { ok: false, errors: transpileErrors };
+  }
+
+  const typeErrors = typeCheckCalculation(source);
+  return typeErrors.length > 0
+    ? { ok: false, errors: typeErrors }
+    : { ok: true };
 }
 
 function validateChartDocument(value: unknown): ChartDocument {
@@ -384,6 +468,49 @@ const __checkedRun: (
     resolve(fileName) === checkFileName || originalFileExists(fileName);
   host.readFile = (fileName) =>
     resolve(fileName) === checkFileName ? checkSource : originalReadFile(fileName);
+
+  const program = ts.createProgram([checkFileName], compilerOptions, host);
+  return ts.getPreEmitDiagnostics(program).map(formatDiagnostic);
+}
+
+function typeCheckCalculation(source: string): string[] {
+  const checkFileName = resolve(COMPILER_DIRECTORY, "__calculation_check__.ts");
+  const compilerOptions: ts.CompilerOptions = {
+    target: ts.ScriptTarget.ES2022,
+    module: ts.ModuleKind.NodeNext,
+    moduleResolution: ts.ModuleResolutionKind.NodeNext,
+    strict: true,
+    noEmit: true,
+    skipLibCheck: true,
+  };
+  const host = ts.createCompilerHost(compilerOptions);
+  const originalGetSourceFile = host.getSourceFile.bind(host);
+  const originalFileExists = host.fileExists.bind(host);
+  const originalReadFile = host.readFile.bind(host);
+  host.getSourceFile = (
+    fileName,
+    languageVersion,
+    onError,
+    shouldCreateNewSourceFile,
+  ) =>
+    resolve(fileName) === checkFileName
+      ? ts.createSourceFile(
+          fileName,
+          source,
+          languageVersion,
+          true,
+          ts.ScriptKind.TS,
+        )
+      : originalGetSourceFile(
+          fileName,
+          languageVersion,
+          onError,
+          shouldCreateNewSourceFile,
+        );
+  host.fileExists = (fileName) =>
+    resolve(fileName) === checkFileName || originalFileExists(fileName);
+  host.readFile = (fileName) =>
+    resolve(fileName) === checkFileName ? source : originalReadFile(fileName);
 
   const program = ts.createProgram([checkFileName], compilerOptions, host);
   return ts.getPreEmitDiagnostics(program).map(formatDiagnostic);

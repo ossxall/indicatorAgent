@@ -182,7 +182,8 @@ cargo run
 ```
 
 The `master` coordinates the `Interpreter`, `BabelAgent`, `specIndicator`,
-`memory_admin`, and `specBuilder` subagents under `src/subagents/`.
+`memory_admin`, `specBuilder`, and `visualBuilder` subagents under
+`src/subagents/`.
 `Interpreter` rejects requests that do not ask for an indicator or lack a
 minimum specification. If the latest request is indicator source code rather
 than a natural-language request, `BabelAgent` translates it into Python in one
@@ -190,16 +191,17 @@ call and provides that translation as context to `specIndicator`.
 `specIndicator` creates only the calculation contract: supported `O`, `H`, `L`,
 `C`, `V`, or `T` inputs, output and algorithm definitions, Zod schemas, inferred
 TypeScript types, and exactly three `fc.property(...)` properties with explicit
-code. `specBuilder` receives that contract and the resolved request, generates
-and tests the calculation module, then uses the
+code. `specBuilder` receives that contract, generates the calculation module,
+validates it with `/compiler`, and runs the property tests. The `master` passes
+the validated calculation output to `visualBuilder`, which uses the
 `open-charts/.agents/skills/open-charts-generator` skill to generate a visual
-`run(...)` layer guided by the user's chart intent. It combines both layers and
-validates the complete contract with `compiler/`. If validation fails, it
-repairs the code and retries.
-The calculation tests run in an isolated environment with TypeScript strict
-mode and deterministic checks.
+`run(...)` layer guided by the user's chart intent. `visualBuilder` validates
+the combined indicator-and-visual contract with `/compiler`; the master saves
+the result as one combined contract. Each stage retries its own failed output.
+The calculation property tests run in an isolated environment with deterministic
+checks.
 Each indicator must also pass a test with 5,000 deterministic OHLCV bars. The
-specification/code can be repaired for up to five attempts.
+calculation and visual stages each allow up to five attempts.
 
 Indicators must export `calculate(input)` and return a series of numbers or
 `null` (for example, during the warm-up period). Validated files are saved under

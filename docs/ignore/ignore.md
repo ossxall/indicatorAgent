@@ -186,9 +186,9 @@ as a backwards-compatible case during migration.
    styling into the calculation formula.
 2. **Keep `specBuilder` responsible for calculation correctness.** Continue
    validating the pure calculation module and its property tests.
-3. **Add a visual-contract generation stage** after calculation validation. It
-   should produce the `run(...)` export using the validated calculation and the
-   resolved visual specification.
+3. **Use `visualBuilder` as a separate visual-contract generation stage** after
+   calculation validation. It produces the `run(...)` export using the
+   validated calculation and resolved visual intent.
 4. **Use `ChartGenerator` as the source of truth.** Generate a `ChartDocument`
    and pass it through `compiler/core/compiler.ts` (or a shared equivalent
    validator). Do not build a parallel JSON format.
@@ -238,6 +238,7 @@ An indicator is accepted only when all of the following pass:
 - Contract execution and document validation: `compiler/core/compiler.ts`
 - Current calculation contract and single-output limitation:
   `src/subagents/spec_indicator/mod.rs`
-- Current status: no generated visualization stage exists.
+- Current status: `specBuilder` and `visualBuilder` run as separate stages;
+  the master passes the validated calculation output between them.
 - Current precharged knowledge retrieval:
   `src/subagents/memory_admin/mod.rs`

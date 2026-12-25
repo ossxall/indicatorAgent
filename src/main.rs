@@ -1,4 +1,5 @@
 mod api;
+mod compiler_client;
 mod config;
 mod connectors;
 mod session;

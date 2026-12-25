@@ -11,3 +11,16 @@ export interface CompileFailure {
 }
 
 export type CompileResponse = CompileSuccess | CompileFailure;
+
+export interface SourceValidationSuccess {
+  ok: true;
+}
+
+export interface SourceValidationFailure {
+  ok: false;
+  errors: string[];
+}
+
+export type SourceValidationResponse =
+  | SourceValidationSuccess
+  | SourceValidationFailure;
