@@ -111,11 +111,12 @@ Use these headings in this order. If a section has no applicable content, state 
 ## 6. Pseudocode
 ## 7. Behavioral Rules and Edge Cases
 ## 8. Visual Specification
-## 9. Acceptance Tests and Validation Criteria
-## 10. Assumptions
-## 11. Open Issues
-## 12. Sources
-## 13. Implementation Notes
+## 9. Properties to Test
+## 10. Acceptance Tests and Validation Criteria
+## 11. Assumptions
+## 12. Open Issues
+## 13. Sources
+## 14. Implementation Notes
 ```
 
 Section requirements:
@@ -181,7 +182,24 @@ Start with a mapping table that accounts for every declared output attribute:
 
 Then provide one entry per primitive instance, with every applicable field required by the visual derivation rules. Use a table or clearly labeled subsections. Include concrete conditions and draw order; do not say only “draw the indicator on the chart.”
 
-### 9. Acceptance Tests and Validation Criteria
+### 9. Properties to Test
+
+Explicitly state which mathematical and behavioral properties of the indicator must be tested. Do not leave property selection to the implementation agent. Use a table:
+
+| ID | Property | Preconditions and input domain | Test procedure or generated data | Expected assertion | Tolerance |
+|---|---|---|---|---|---|
+
+Requirements:
+
+- Define at least three meaningful properties when the indicator's mathematics permits them: output length and bar alignment; finiteness of every non-null output when the contract guarantees finite results; and at least one indicator-specific mathematical invariant derived from the selected formula.
+- Cover every declared output attribute with at least one property or explicitly explain why a meaningful property cannot be stated for it.
+- Include additional properties for important branches, warm-up behavior, parameter boundaries, reset/session behavior, and confirmation or repainting rules when applicable.
+- State all preconditions, parameter values or ranges, input domains, and any needed equal-length or valid-time constraints. The test data must reach calculable output samples.
+- For floating-point comparisons, state an appropriate tolerance. Do not claim exact identities when rounding or numerical overflow can make them false.
+- Properties must be falsifiable and non-vacuous: they must exercise calculable results, not pass merely because every output is `null` or a condition is never reached.
+- Keep these general properties distinct from the concrete acceptance-test examples in the next section. Do not provide executable code unless the implementation agent's test format is explicitly part of the known contract.
+
+### 10. Acceptance Tests and Validation Criteria
 
 Provide at least three reproducible acceptance tests:
 
@@ -193,19 +211,19 @@ Each test must specify its parameters and sufficient input data to reproduce the
 
 Also state how to validate mathematical behavior, output alignment and nulls, boundary conditions, and consistency between numerical outputs and visual bindings. Include visual validation criteria when visuals are specified.
 
-### 10. Assumptions
+### 11. Assumptions
 
 List each assumption explicitly, its rationale, and its effect on calculation or rendering. Do not repeat requirements already stated as facts.
 
-### 11. Open Issues
+### 12. Open Issues
 
 List unresolved non-blocking limitations and explain their impact. If an unresolved issue could materially change the calculation or prevent a faithful implementation, do not leave it as a non-blocking issue: return `BLOCKED:` and ask the specific question instead.
 
-### 12. Sources
+### 13. Sources
 
 List sources actually consulted, with title, publisher or author when available, URL, and version or access date when relevant. Indicate which formula, variant, or convention each source supports. Never invent citations. If no external sources were consulted, say so.
 
-### 13. Implementation Notes
+### 14. Implementation Notes
 
 State only implementation-relevant facts not already clear from the specification. Do not prescribe a programming language, API, export name, or runtime unless explicitly requested or supplied as a known constraint. Never invent platform capabilities.
 
@@ -226,6 +244,7 @@ State only implementation-relevant facts not already clear from the specificatio
 - [ ] All six inputs (`O`, `H`, `L`, `C`, `V`, `T`) are declared and marked used or unused.
 - [ ] Every parameter has a type, default, and valid range or an explanation that bounds do not apply.
 - [ ] Every output has a defined meaning, type, alignment, null behavior, and warm-up condition.
+- [ ] The spec explicitly lists testable properties, with preconditions, assertions, and tolerances, and covers every output attribute.
 - [ ] Formula and initialization are precise; required pseudocode has no undefined variables or ambiguous indexing.
 - [ ] No-lookahead behavior is specified; confirmation delay and repainting are described when applicable.
 - [ ] Invalid and non-finite input behavior is explicit; no value is silently coerced to zero.
