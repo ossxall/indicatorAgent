@@ -25,9 +25,9 @@ Write the specification and all human-readable content in English, regardless of
    - If research and context do not resolve a material ambiguity, stop and return `BLOCKED:` with the specific questions. Do not create a speculative or partial specification.
 
 3. **Check the data and visual scope.**
-   - The input contract and visual primitive catalog below are closed contracts.
-   - Do not invent extra inputs, rendering capabilities, or implementation APIs.
-   - If a required calculation cannot be expressed using the input contract, or a required visual cannot be expressed using the catalog, describe the limitation under **Open Issues** only if the core indicator can still be specified without guessing. Otherwise return `BLOCKED:` with the specific questions.
+   - The input data contract below is fixed. Do not invent extra input fields.
+   - Visual primitives are not restricted to a predefined catalog. Derive the appropriate primitive type or combination of primitives from the semantics and shape of each declared output attribute.
+   - Do not invent implementation APIs or claim that a particular renderer supports a primitive. Describe the required visual behavior completely; record unknown host-renderer constraints under **Open Issues** when they cannot be resolved.
 
 4. **Write one Markdown specification file** using the required structure below.
 
@@ -69,40 +69,32 @@ Contract rules:
 - Do not promise finite results without defining what happens when arithmetic is undefined, overflows, or produces a non-finite value.
 - Do not use implementation code in place of a formula or behavioral explanation.
 
-# Supported Visual Primitives
+# Visual Primitive Derivation Rules
 
-Use only the primitives listed here:
-
-| Primitive | Data binding | Supported style properties |
-|---|---|---|
-| `line` | Series | color, width, style (`solid`, `dashed`, `dotted`), step (`bool`) |
-| `histogram` | Series and base value | color or explicit per-bar color rule |
-| `band` | Upper series and lower series | fill color |
-| `hline` | Constant value | color, width, style |
-| `marker` | Bar index and condition | shape, position (`above`, `below`, `at_value`), color, size, text |
-| `label` | `(time, value)` and text | text color, background, anchor |
-| `segment` | `(t1, v1)` and `(t2, v2)` | color, width, style, extend (`none`, `right`, `both`) |
-| `box` | `t1`, `t2`, `top`, `bottom` | border color, fill color |
-| `background` | Per-bar condition | color |
-| `bar_color` | Per-bar condition | color |
+There is no closed or predefined visual primitive catalog. Select or define the primitive type that best represents each declared output attribute and the user's requested visual behavior. Common examples include lines, histograms, bands, reference lines, markers, labels, segments, boxes, backgrounds, bar coloring, shapes, and areas; these examples are illustrative, not restrictive.
 
 Visual rules:
 
-- X coordinates use timestamps from `T`; Y coordinates use prices or defined indicator values.
-- Colors must be concrete `#RRGGBB` or `#RRGGBBAA` values. Conditional colors must specify the exact condition and the color for each outcome.
-- Specify only visuals that the request requires. Do not add decorative or conventional plots without justification.
+- Every declared output attribute must map to at least one visual primitive. Include an explicit mapping table in **Visual Specification**. An output may map to multiple primitives when that is necessary to communicate its meaning; do not omit any output attribute from the mapping.
+- Treat internal intermediate values as calculation details, not output attributes, unless they are exposed as outputs. Do not create output attributes solely to justify decorative visuals.
+- Derive the primitive type from the output's meaning and data shape: for example, a continuous numeric series may be represented as a line, a per-bar magnitude as a histogram, a range as a band, and a discrete event as a marker or annotation. These are examples, not mandatory mappings.
+- If no single standard primitive communicates an output accurately, define a suitable primitive or combination. Specify its geometry, data binding, coordinate system, rendering behavior, and lifecycle sufficiently for an implementation agent to reproduce it without guessing.
+- X coordinates use timestamps from `T` or explicitly specified bar indices. Y coordinates use prices or defined indicator values. Define other coordinate systems when the selected primitive requires them.
+- Colors must be concrete `#RRGGBB` or `#RRGGBBAA` values. Conditional styles must specify the exact condition and the style for every outcome.
+- Specify only visuals required by the output semantics or user request. Do not add decorative plots without justification.
+- Supporting primitives that represent a formula-defined parameter, threshold, or condition may be included even when they are not output attributes. State their source and purpose, and do not leave them unbound or unexplained.
 - For each primitive instance, specify every applicable field:
   - stable, unique `id`;
-  - primitive type;
+  - primitive type and a concise explanation of why it represents its bound output;
   - pane: `overlay` or `separate`; for a bounded separate-pane indicator, state its range, otherwise state the intended scaling behavior;
-  - exact data binding, including output series, constants, and conditions;
+  - exact data binding, including output attribute, coordinates, constants, and conditions;
   - every applicable style property with a concrete value;
   - visibility condition;
   - draw order;
   - behavior when a bound value is `null` (normally a gap);
-  - for `label`, `segment`, `box`, and `marker`, creation, update, and deletion rules and the maximum number retained. If a lifecycle field does not apply to a particular instance, state `Not applicable` and why.
-- Specify each plot independently when there are multiple plots.
-- If a required visual cannot be expressed by this catalog, do not substitute a different primitive without authorization. Record it under **Open Issues** or return `BLOCKED:` if it prevents a complete specification.
+  - for stateful or individually managed visual elements, creation, update, and deletion rules and the maximum number retained. If a lifecycle field does not apply, state `Not applicable` and why.
+- Specify each primitive instance independently when there are multiple plots or visual states.
+- If the target renderer's support for a required primitive is unknown, do not silently replace it with a different visual. Fully specify the intended behavior and record the renderer dependency under **Open Issues**.
 
 # Required Specification Structure
 
@@ -182,7 +174,12 @@ Do not claim an edge case is relevant when its input is unused; mark it not appl
 
 ### 8. Visual Specification
 
-Provide one entry per primitive instance, with every applicable field required by the visual rules. Use a table or clearly labeled subsections. Include concrete conditions and draw order; do not say only “draw the indicator on the chart.”
+Start with a mapping table that accounts for every declared output attribute:
+
+| Output attribute | Primitive instance(s) | Binding | Pane | Why this visual represents the output |
+|---|---|---|---|---|
+
+Then provide one entry per primitive instance, with every applicable field required by the visual derivation rules. Use a table or clearly labeled subsections. Include concrete conditions and draw order; do not say only “draw the indicator on the chart.”
 
 ### 9. Acceptance Tests and Validation Criteria
 
@@ -232,7 +229,7 @@ State only implementation-relevant facts not already clear from the specificatio
 - [ ] Formula and initialization are precise; required pseudocode has no undefined variables or ambiguous indexing.
 - [ ] No-lookahead behavior is specified; confirmation delay and repainting are described when applicable.
 - [ ] Invalid and non-finite input behavior is explicit; no value is silently coerced to zero.
-- [ ] Every visual uses a supported primitive and includes all applicable fields.
+- [ ] Every declared output attribute maps to at least one fully specified visual primitive; no closed primitive catalog was assumed.
 - [ ] At least three reproducible acceptance tests cover normal behavior, warm-up, and an edge case.
 - [ ] Assumptions, open issues, and sources are honest, explicit, and non-contradictory.
 - [ ] The document is self-contained, technically precise, and written entirely in English.
