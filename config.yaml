@@ -4,4 +4,4 @@ chat:
   timeout_seconds: 300
 
 implementation_memory:
-  enabled: false
+  enabled: true

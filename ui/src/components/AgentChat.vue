@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { useClipboard } from '@vueuse/core'
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 
 const CHAT_STORAGE_KEY = 'indicator-agent.chat-sessions.v1'
@@ -37,6 +38,7 @@ const isHistoryOpen = ref(false)
 const isStreaming = ref(false)
 const streamStatus = ref('')
 const connectionStatus = ref('Connecting…')
+const { copy, copied } = useClipboard()
 let activeRequest: AbortController | undefined
 
 const sortedChats = computed(() =>
@@ -44,6 +46,16 @@ const sortedChats = computed(() =>
     (first, second) => Date.parse(second.updatedAt) - Date.parse(first.updatedAt),
   ),
 )
+
+const messageActions = computed(() => [
+  {
+    label: copied.value ? 'Copied to clipboard' : 'Copy to clipboard',
+    icon: copied.value ? 'i-lucide-copy-check' : 'i-lucide-copy',
+    onClick: (_event: MouseEvent, message: AgentMessage) => {
+      void copy(getMessageContent(message))
+    },
+  },
+])
 
 const emit = defineEmits<{
   'generated-source': [source: string]
@@ -192,12 +204,16 @@ function persistChats(): void {
 function getAgentConversation(): Array<{ role: AgentMessage['role']; content: string }> {
   return messages.value.map((message) => ({
     role: message.role,
-    content: message.parts
-      .map((part) =>
-        part.type === 'text' ? part.text : `Generated indicator source:\n${part.source}`,
-      )
-      .join('\n\n'),
+    content: getMessageContent(message),
   }))
+}
+
+function getMessageContent(message: AgentMessage): string {
+  return message.parts
+    .map((part) =>
+      part.type === 'text' ? part.text : `Generated indicator source:\n${part.source}`,
+    )
+    .join('\n\n')
 }
 
 async function submitMessage(): Promise<void> {
@@ -421,11 +437,12 @@ function errorMessage(error: unknown): string {
         :messages="messages"
         :auto-scroll="false"
         :should-auto-scroll="true"
-        :user="{ color: 'neutral', variant: 'soft' }"
+        :user="{ color: 'neutral', variant: 'soft', actions: messageActions }"
         :assistant="{
           color: 'neutral',
           variant: 'subtle',
           avatar: { icon: 'i-lucide-bot' },
+          actions: messageActions,
           ui: { content: 'flex flex-col leading-relaxed' },
         }"
       >
