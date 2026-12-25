@@ -160,7 +160,7 @@ async fn run_pipeline(
     if indicator_code {
         api::report_ui_progress(
             output_dir_is_indicator_directory,
-            "Translating the supplied indicator code…",
+            "Extracting and translating the indicator calculations…",
         );
         eprintln!(
             "[indicator-agent] Interpreter identified indicator source code; master dispatching to BabelAgent"
