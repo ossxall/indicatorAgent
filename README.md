@@ -39,6 +39,7 @@ export OPENCODE_API_KEY="..."
 # Optional OpenCode implementation settings:
 # export INDICATOR_AGENT_OPENCODE_BINARY="opencode"
 # export INDICATOR_AGENT_OPENCODE_AGENT="build"
+# export INDICATOR_AGENT_OPENCODE_MODEL="provider/model#variant"
 # export INDICATOR_AGENT_OPENCODE_TIMEOUT_SECONDS=3600
 # export INDICATOR_AGENT_OPENCODE_STARTUP_TIMEOUT_SECONDS=30
 ```
@@ -73,6 +74,10 @@ the process it started when the build ends. Set
 `INDICATOR_AGENT_OPENCODE_SERVER_URL` to use an existing server instead; remote
 servers must use HTTPS and a password. The OpenCode Server API, including its
 session-wait endpoint, is experimental, so use a compatible OpenCode CLI version.
+The builder defaults to `opencode/deepseek-v4.1-flash`. Set
+`INDICATOR_AGENT_OPENCODE_MODEL` to another OpenCode model ID (`provider/model`,
+with an optional `#variant`) to override it for the implementation session. The
+model must be available to the OpenCode server.
 The builder's session permissions restrict file edits to the current session's
 implementation directory and deny shell execution. OpenCode is expected to create
 TypeScript implementation and test files; the workflow checks that both are present,

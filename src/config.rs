@@ -9,6 +9,7 @@ const DEFAULT_EMBEDDING_ENDPOINT: &str = "https://opencode.ai/inference/openai/v
 const DEFAULT_EMBEDDING_MODEL: &str = "qwen3-embedding-8b";
 const DEFAULT_EMBEDDING_REVISION: &str = "opencode-current";
 const DEFAULT_EMBEDDING_DIMENSIONS: usize = 4096;
+const DEFAULT_OPENCODE_SERVER_MODEL: &str = "opencode/deepseek-v4.1-flash";
 
 pub(crate) struct Config {
     pub(crate) chat: ChatConfig,
@@ -22,6 +23,7 @@ pub(crate) struct OpenCodeServerConfig {
     pub(crate) server_password: Option<String>,
     pub(crate) binary: String,
     pub(crate) agent: String,
+    pub(crate) model: String,
     pub(crate) timeout_seconds: u64,
     pub(crate) startup_timeout_seconds: u64,
 }
@@ -137,6 +139,10 @@ impl Config {
             optional_env_string("INDICATOR_AGENT_OPENCODE_SERVER_PASSWORD")?;
         let opencode_server_binary = env_string("INDICATOR_AGENT_OPENCODE_BINARY", "opencode")?;
         let opencode_agent = env_string("INDICATOR_AGENT_OPENCODE_AGENT", "build")?;
+        let opencode_model = env_string(
+            "INDICATOR_AGENT_OPENCODE_MODEL",
+            DEFAULT_OPENCODE_SERVER_MODEL,
+        )?;
         let opencode_timeout_seconds = env_parse(
             "INDICATOR_AGENT_OPENCODE_TIMEOUT_SECONDS",
             3_600u64,
@@ -171,6 +177,7 @@ impl Config {
                 server_password: opencode_server_password,
                 binary: opencode_server_binary,
                 agent: opencode_agent,
+                model: opencode_model,
                 timeout_seconds: opencode_timeout_seconds,
                 startup_timeout_seconds: opencode_startup_timeout_seconds,
             },
@@ -179,7 +186,7 @@ impl Config {
 
     pub(crate) fn summary(&self) -> String {
         format!(
-            "  - knowledge_database: {}\n  - implementation_memory_database: {}\n  - implementation_memory_enabled: {}\n  - embedding_model: {}\n  - embedding_revision: {}\n  - embedding_dimensions: {}\n  - embedding_timeout_seconds: {}\n  - opencode_server_mode: {}\n  - opencode_binary: {}\n  - opencode_agent: {}\n  - opencode_timeout_seconds: {}",
+            "  - knowledge_database: {}\n  - implementation_memory_database: {}\n  - implementation_memory_enabled: {}\n  - embedding_model: {}\n  - embedding_revision: {}\n  - embedding_dimensions: {}\n  - embedding_timeout_seconds: {}\n  - opencode_server_mode: {}\n  - opencode_binary: {}\n  - opencode_agent: {}\n  - opencode_model: {}\n  - opencode_timeout_seconds: {}",
             self.memory.database_path.display(),
             self.memory.implementation_memory_database_path.display(),
             self.memory.implementation_memory_enabled,
@@ -194,6 +201,7 @@ impl Config {
             },
             self.opencode_server.binary,
             self.opencode_server.agent,
+            self.opencode_server.model,
             self.opencode_server.timeout_seconds
         )
     }

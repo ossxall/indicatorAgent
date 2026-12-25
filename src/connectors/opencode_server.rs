@@ -63,8 +63,18 @@ struct SessionMessages {
 struct CreateSessionRequest<'a> {
     title: String,
     agent: &'a str,
+    model: &'a ModelReference,
     location: SessionLocation<'a>,
     permissions: Vec<PermissionRule>,
+}
+
+#[derive(Serialize)]
+struct ModelReference {
+    id: String,
+    #[serde(rename = "providerID")]
+    provider_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    variant: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -250,6 +260,7 @@ impl ApiClient {
         output_directory: &Path,
         workflow_session_id: &str,
         agent: &str,
+        model: &ModelReference,
     ) -> Result<String> {
         let output_relative = output_directory
             .strip_prefix(project_root)
@@ -264,6 +275,7 @@ impl ApiClient {
             .json(&CreateSessionRequest {
                 title: format!("Indicator implementation {workflow_session_id}"),
                 agent,
+                model,
                 location: SessionLocation {
                     directory: &project_directory,
                 },
@@ -378,6 +390,7 @@ pub(crate) async fn implement_with_opencode(
     workflow_session_id: &str,
     prompt: &str,
 ) -> Result<OpenCodeBuildResult> {
+    let model = parse_model_reference(&config.model)?;
     let project_root = project_root
         .canonicalize()
         .context("could not resolve the OpenCode workspace")?;
@@ -420,6 +433,7 @@ pub(crate) async fn implement_with_opencode(
                 &output_directory,
                 workflow_session_id,
                 &config.agent,
+                &model,
             )
             .await?;
         session.record(
@@ -454,6 +468,35 @@ pub(crate) async fn implement_with_opencode(
     }
 
     result
+}
+
+fn parse_model_reference(raw: &str) -> Result<ModelReference> {
+    let raw = raw.trim();
+    if raw.is_empty() || raw.chars().any(char::is_whitespace) {
+        bail!("INDICATOR_AGENT_OPENCODE_MODEL must be a model ID in provider/model format");
+    }
+
+    let (model_id, variant) = match raw.split_once('#') {
+        Some((model_id, variant)) if !variant.is_empty() && !variant.contains('#') => {
+            (model_id, Some(variant.to_owned()))
+        }
+        Some(_) => bail!(
+            "INDICATOR_AGENT_OPENCODE_MODEL must use provider/model with at most one non-empty #variant"
+        ),
+        None => (raw, None),
+    };
+    let Some((provider_id, id)) = model_id.split_once('/') else {
+        bail!("INDICATOR_AGENT_OPENCODE_MODEL must use provider/model format");
+    };
+    if provider_id.is_empty() || id.is_empty() {
+        bail!("INDICATOR_AGENT_OPENCODE_MODEL must include both provider and model IDs");
+    }
+
+    Ok(ModelReference {
+        id: id.to_owned(),
+        provider_id: provider_id.to_owned(),
+        variant,
+    })
 }
 
 fn normalize_server_url(raw: &str, has_password: bool) -> Result<String> {
@@ -695,6 +738,7 @@ mod tests {
             server_password: None,
             binary: "opencode".to_owned(),
             agent: "build".to_owned(),
+            model: "openrouter/anthropic/claude-sonnet#high".to_owned(),
             timeout_seconds: 30,
             startup_timeout_seconds: 5,
         };
@@ -737,6 +781,54 @@ mod tests {
             rule["action"] == "read" && rule["resource"] == "*.env*" && rule["effect"] == "deny"
         }));
         assert_eq!(request["agent"], "build");
+        assert_eq!(
+            request["model"],
+            json!({
+                "id": "anthropic/claude-sonnet",
+                "providerID": "openrouter",
+                "variant": "high"
+            })
+        );
+    }
+
+    #[test]
+    fn parses_opencode_model_references_for_session_creation() {
+        let model = parse_model_reference("openrouter/anthropic/claude-sonnet#high").unwrap();
+        assert_eq!(
+            serde_json::to_value(model).unwrap(),
+            json!({
+                "id": "anthropic/claude-sonnet",
+                "providerID": "openrouter",
+                "variant": "high"
+            })
+        );
+
+        let model = parse_model_reference("opencode/deepseek-v4.1-flash").unwrap();
+        assert_eq!(
+            serde_json::to_value(model).unwrap(),
+            json!({
+                "id": "deepseek-v4.1-flash",
+                "providerID": "opencode"
+            })
+        );
+    }
+
+    #[test]
+    fn rejects_invalid_opencode_model_references() {
+        for invalid in [
+            "",
+            "deepseek-v4.1-flash",
+            "/model",
+            "provider/",
+            "provider/model#",
+            "provider/model#high#low",
+            "provider /model",
+        ] {
+            assert!(
+                parse_model_reference(invalid).is_err(),
+                "expected invalid model reference: {invalid}"
+            );
+        }
     }
 
     #[test]
