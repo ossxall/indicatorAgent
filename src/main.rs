@@ -62,6 +62,8 @@ async fn main() -> Result<()> {
     .await;
     let status = match &result {
         Ok(workflow::RunOutcome::Rejected { .. }) => "rejected",
+        Ok(workflow::RunOutcome::Blocked { .. }) => "blocked",
+        Ok(workflow::RunOutcome::SpecificationCreated { .. }) => "succeeded",
         Err(error) => {
             session.record(
                 "request",
@@ -106,8 +108,21 @@ async fn main() -> Result<()> {
                 message: reason.clone(),
                 session_id: session.id().to_owned(),
             },
+            Ok(workflow::RunOutcome::Blocked { questions }) => api::UiEvent::Blocked {
+                message: questions.clone(),
+                session_id: session.id().to_owned(),
+            },
+            Ok(workflow::RunOutcome::SpecificationCreated {
+                path,
+                specification,
+            }) => api::UiEvent::SpecificationCreated {
+                message: "Indicator specification created.".to_owned(),
+                session_id: session.id().to_owned(),
+                path: path.display().to_string(),
+                specification: specification.clone(),
+            },
             Err(_) => api::UiEvent::Error {
-                message: "Indicator generation failed. Check the agent logs and try again."
+                message: "Indicator specification failed. Check the agent logs and try again."
                     .to_owned(),
                 session_id: Some(session.id().to_owned()),
             },
@@ -253,6 +268,40 @@ async fn run(
                 Some(started.elapsed()),
                 None,
                 Some(reason.clone()),
+                None,
+            );
+        }
+        workflow::RunOutcome::Blocked { questions } => {
+            if !is_ui_request {
+                println!("BLOCKED: {questions}");
+                println!("Session: {}", session.id());
+            }
+            session.record(
+                "request",
+                "blocked",
+                None,
+                Some(started.elapsed()),
+                None,
+                Some(questions.clone()),
+                None,
+            );
+        }
+        workflow::RunOutcome::SpecificationCreated { path, .. } => {
+            eprintln!(
+                "[indicator-agent] specification saved to {}",
+                path.display()
+            );
+            if !is_ui_request {
+                println!("Specification saved to {}", path.display());
+                println!("Session: {}", session.id());
+            }
+            session.record(
+                "request",
+                "completed",
+                None,
+                Some(started.elapsed()),
+                Some(format!("specification_path={}", path.display())),
+                None,
                 None,
             );
         }

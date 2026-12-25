@@ -77,6 +77,16 @@ pub(crate) enum UiEvent {
         session_id: String,
         source: String,
     },
+    SpecificationCreated {
+        message: String,
+        session_id: String,
+        path: String,
+        specification: String,
+    },
+    Blocked {
+        message: String,
+        session_id: String,
+    },
     Rejected {
         message: String,
         session_id: String,
@@ -317,7 +327,7 @@ async fn generate_indicator(
                     "The agent ended without a final result.".to_owned()
                 }
                 Ok(status) => {
-                    format!("Indicator generation failed ({status}). Check the agent logs.")
+                    format!("Indicator specification failed ({status}). Check the agent logs.")
                 }
                 Err(error) => format!("The indicator agent stopped unexpectedly: {error}"),
             };
@@ -407,6 +417,15 @@ mod tests {
         let encoded = serde_json::to_string(&event).unwrap();
         assert!(encoded.starts_with(r#"{"type":"completed""#));
         assert!(event.is_terminal());
+        assert!(
+            UiEvent::SpecificationCreated {
+                message: "Specification saved.".to_owned(),
+                session_id: "test-session".to_owned(),
+                path: "sessions/test-session/spec.md".to_owned(),
+                specification: "# RSI".to_owned(),
+            }
+            .is_terminal()
+        );
         assert!(
             !UiEvent::Progress {
                 message: "Working".to_owned()

@@ -10,6 +10,7 @@ interface AgentMessage {
   parts: Array<
     | { type: 'text'; text: string }
     | { type: 'indicator'; source: string }
+    | { type: 'specification'; markdown: string; path: string }
   >
 }
 
@@ -23,6 +24,14 @@ interface StoredChat {
 type AgentStreamEvent =
   | { type: 'progress'; message: string }
   | { type: 'completed'; message: string; session_id: string; source: string }
+  | {
+      type: 'specification_created'
+      message: string
+      session_id: string
+      path: string
+      specification: string
+    }
+  | { type: 'blocked'; message: string; session_id: string }
   | { type: 'rejected'; message: string; session_id: string }
   | { type: 'error'; message: string; session_id: string | null }
 
@@ -135,7 +144,10 @@ function isAgentMessage(value: unknown): value is AgentMessage {
         !!part &&
         typeof part === 'object' &&
         ((part.type === 'text' && typeof part.text === 'string') ||
-          (part.type === 'indicator' && typeof part.source === 'string')),
+          (part.type === 'indicator' && typeof part.source === 'string') ||
+          (part.type === 'specification' &&
+            typeof part.markdown === 'string' &&
+            typeof part.path === 'string')),
     )
   )
 }
@@ -204,14 +216,24 @@ function persistChats(): void {
 function getAgentConversation(): Array<{ role: AgentMessage['role']; content: string }> {
   return messages.value.map((message) => ({
     role: message.role,
-    content: getMessageContent(message),
+    content: message.parts
+      .map((part) => {
+        if (part.type === 'text') return part.text
+        if (part.type === 'indicator') return `Generated indicator source:\n${part.source}`
+        return `Indicator specification saved to ${part.path}.`
+      })
+      .join('\n\n'),
   }))
 }
 
 function getMessageContent(message: AgentMessage): string {
   return message.parts
     .map((part) =>
-      part.type === 'text' ? part.text : `Generated indicator source:\n${part.source}`,
+      part.type === 'text'
+        ? part.text
+        : part.type === 'indicator'
+          ? `Generated indicator source:\n${part.source}`
+          : `Specification saved to ${part.path}\n\n${part.markdown}`,
     )
     .join('\n\n')
 }
@@ -266,6 +288,14 @@ async function submitMessage(): Promise<void> {
           receivedTerminalEvent = true
           appendAssistantMessage(event.message, event.source)
           break
+        case 'specification_created':
+          receivedTerminalEvent = true
+          appendAssistantSpecification(event.message, event.path, event.specification)
+          break
+        case 'blocked':
+          receivedTerminalEvent = true
+          appendAssistantMessage(`BLOCKED: ${event.message}`)
+          break
         case 'rejected':
           receivedTerminalEvent = true
           appendAssistantMessage(event.message)
@@ -299,6 +329,18 @@ function appendAssistantMessage(text: string, indicatorSource?: string): void {
     id: crypto.randomUUID(),
     role: 'assistant',
     parts,
+  })
+  saveActiveChat()
+}
+
+function appendAssistantSpecification(message: string, path: string, markdown: string): void {
+  messages.value.push({
+    id: crypto.randomUUID(),
+    role: 'assistant',
+    parts: [
+      { type: 'text', text: `${message}\nSaved to: ${path}` },
+      { type: 'specification', markdown, path },
+    ],
   })
   saveActiveChat()
 }
@@ -354,6 +396,8 @@ function parseServerSentEvent(frame: string): AgentStreamEvent | null {
   if (
     event.type !== 'progress' &&
     event.type !== 'completed' &&
+    event.type !== 'specification_created' &&
+    event.type !== 'blocked' &&
     event.type !== 'rejected' &&
     event.type !== 'error'
   ) {
@@ -428,8 +472,8 @@ function errorMessage(error: unknown): string {
 
     <div class="agent-chat-content">
       <div v-if="messages.length === 0" class="agent-chat-empty">
-        <p>Describe an indicator to generate.</p>
-        <span>The validated TypeScript will be loaded into the editor.</span>
+        <p>Describe an indicator to specify.</p>
+        <span>The technical specification will be saved with the session.</span>
       </div>
       <UChatMessages
         v-else
@@ -453,6 +497,10 @@ function errorMessage(error: unknown): string {
           >
             {{ part.text }}
           </span>
+          <pre
+            v-if="part.type === 'specification'"
+            class="agent-chat-specification"
+          >{{ part.markdown }}</pre>
           <UButton
             v-if="part.type === 'indicator'"
             class="indicator-card"
@@ -639,6 +687,17 @@ function errorMessage(error: unknown): string {
 }
 
 .agent-chat-message-text {
+  line-height: 1.55;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.agent-chat-specification {
+  max-height: 60vh;
+  overflow: auto;
+  margin: 8px 0 0;
+  color: var(--text-primary);
+  font: inherit;
   line-height: 1.55;
   white-space: pre-wrap;
   overflow-wrap: anywhere;

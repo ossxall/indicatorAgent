@@ -2,19 +2,30 @@ use crate::{
     api::{self, ConversationMessage},
     connectors::AiClient,
     session::SessionLogger,
-    subagents::interpreter::{self, InterpreterResult},
+    subagents::{
+        babel_agent,
+        interpreter::{self, InterpreterResult},
+        spec_indicator::{self, SpecIndicatorResult},
+    },
 };
-use anyhow::Result;
-use std::time::Instant;
+use anyhow::{Context, Result};
+use std::{path::PathBuf, time::Instant};
 
 pub(crate) enum RunOutcome {
-    Rejected { reason: String },
+    Rejected {
+        reason: String,
+    },
+    Blocked {
+        questions: String,
+    },
+    SpecificationCreated {
+        path: PathBuf,
+        specification: String,
+    },
 }
 
-/// Checks whether a request is in scope.
-///
-/// Indicator generation is unavailable while the specIndicator and specBuilder
-/// agents are absent from this repository.
+/// Routes accepted indicator requests through calculation translation, when needed,
+/// and creates a session-scoped technical specification.
 pub(crate) async fn run(
     llm: &AiClient,
     user_prompt: &str,
@@ -46,10 +57,43 @@ pub(crate) async fn run(
                 );
                 Ok(RunOutcome::Rejected { reason })
             }
-            InterpreterResult::Accept { .. } => {
-                anyhow::bail!(
-                    "Indicator generation is unavailable because the specIndicator and specBuilder agents have been removed."
+            InterpreterResult::Accept {
+                resolved_brief,
+                indicator_code,
+            } => {
+                let babel_translation = if indicator_code {
+                    api::report_ui_progress(is_ui_request, "Translating indicator calculations…");
+                    eprintln!("[indicator-agent] master dispatching to BabelAgent");
+                    Some(
+                        babel_agent::translate(llm, user_prompt, &resolved_brief, session).await?,
+                    )
+                } else {
+                    None
+                };
+
+                api::report_ui_progress(is_ui_request, "Creating the technical specification…");
+                eprintln!("[indicator-agent] master dispatching to specIndicator");
+                match spec_indicator::create(
+                    llm,
+                    user_prompt,
+                    conversation_context,
+                    &resolved_brief,
+                    babel_translation.as_deref(),
+                    session,
                 )
+                .await?
+                {
+                    SpecIndicatorResult::Blocked { questions } => {
+                        Ok(RunOutcome::Blocked { questions })
+                    }
+                    SpecIndicatorResult::Created { specification } => {
+                        let path = session
+                            .write_spec(&specification)
+                            .context("could not save the indicator specification")?;
+                        api::report_ui_progress(is_ui_request, "Specification saved.");
+                        Ok(RunOutcome::SpecificationCreated { path, specification })
+                    }
+                }
             }
         }
     }
@@ -63,6 +107,24 @@ pub(crate) async fn run(
             Some(started.elapsed()),
             None,
             Some(reason.clone()),
+            None,
+        ),
+        Ok(RunOutcome::Blocked { questions }) => session.record(
+            "master",
+            "blocked",
+            None,
+            Some(started.elapsed()),
+            None,
+            Some(questions.clone()),
+            None,
+        ),
+        Ok(RunOutcome::SpecificationCreated { path, .. }) => session.record(
+            "master",
+            "completed",
+            None,
+            Some(started.elapsed()),
+            Some(format!("specification_path={}", path.display())),
+            None,
             None,
         ),
         Err(error) => session.record(

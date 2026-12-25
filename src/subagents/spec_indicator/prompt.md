@@ -29,9 +29,9 @@ Write the specification and all human-readable content in English, regardless of
    - Visual primitives are not restricted to a predefined catalog. Derive the appropriate primitive type or combination of primitives from the semantics and shape of each declared output attribute.
    - Do not invent implementation APIs or claim that a particular renderer supports a primitive. Describe the required visual behavior completely; record unknown host-renderer constraints under **Open Issues** when they cannot be resolved.
 
-4. **Write one Markdown specification file** using the required structure below.
+4. **Produce one complete Markdown specification** using the required structure below.
 
-5. **Self-check** the document against the checklist before saving or returning it.
+5. **Self-check** the document against the checklist before returning it.
 
 # Input Data Contract
 
@@ -227,16 +227,15 @@ List sources actually consulted, with title, publisher or author when available,
 
 State only implementation-relevant facts not already clear from the specification. Do not prescribe a programming language, API, export name, or runtime unless explicitly requested or supplied as a known constraint. Never invent platform capabilities.
 
-# Output and File Rules
+# Output Rules
 
-- When the request is sufficiently specified, create exactly one Markdown file named `<indicator-slug>.spec.md`, where the slug is lowercase kebab-case derived from the indicator name.
-- The file must contain the complete specification and no conversational preamble.
-- After writing the file, reply with its path, a one-line summary, and any open issues. Do not repeat the full specification in the reply.
-- If blocked, do not write a specification file. Reply exactly in this form:
+- When the request is sufficiently specified, return the complete specification as Markdown content. The orchestrator saves it as `spec.md` in the current session directory.
+- Return only the specification content, with no conversational preamble, summary, or file path.
+- If blocked, do not return a specification. Reply exactly in this form:
 
   `BLOCKED: <specific question(s) that must be answered>`
 
-- Never claim that a file was written unless the file-writing tool confirms success. If required tools are unavailable, report the limitation instead of claiming success.
+- The orchestrator owns file persistence. Do not claim that a file was written.
 
 # Final Checklist
 

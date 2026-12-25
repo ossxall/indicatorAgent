@@ -144,6 +144,22 @@ impl SessionLogger {
         self.prepare_indicator_output_dir_in(Path::new("sessions"))
     }
 
+    pub(crate) fn write_spec(&self, specification: &str) -> std::io::Result<PathBuf> {
+        self.write_spec_in(Path::new("sessions"), specification)
+    }
+
+    fn write_spec_in(&self, sessions_root: &Path, specification: &str) -> std::io::Result<PathBuf> {
+        fs::create_dir_all(sessions_root)?;
+        let session_dir = sessions_root.join(self.id());
+        create_private_directory(&session_dir)?;
+        let spec_path = session_dir.join("spec.md");
+        if let Err(error) = write_private_file(&spec_path, specification.as_bytes()) {
+            let _ = fs::remove_dir(&session_dir);
+            return Err(error);
+        }
+        Ok(spec_path)
+    }
+
     fn prepare_indicator_output_dir_in(&self, sessions_root: &Path) -> std::io::Result<PathBuf> {
         fs::create_dir_all(sessions_root)?;
         let session_dir = sessions_root.join(self.id());
@@ -190,7 +206,7 @@ impl SessionLogger {
         )?;
 
         let session_dir = sessions_root.join(self.id());
-        if session_dir.join("indicator").is_dir() {
+        if session_dir.join("indicator").is_dir() || session_dir.join("spec.md").is_file() {
             publish_session_files(&staging.path, &session_dir)?;
         } else {
             fs::rename(&staging.path, &session_dir)?;
@@ -272,8 +288,12 @@ fn write_private_file(path: &Path, contents: &[u8]) -> io::Result<()> {
     }
 
     let mut file = options.open(path)?;
-    file.write_all(contents)?;
-    file.sync_all()
+    if let Err(error) = file.write_all(contents).and_then(|()| file.sync_all()) {
+        drop(file);
+        let _ = fs::remove_file(path);
+        return Err(error);
+    }
+    Ok(())
 }
 
 fn now_unix_ms() -> u128 {
@@ -425,6 +445,40 @@ mod tests {
             "export const calculate = () => [];"
         );
         assert!(session_dir.join("timeline.html").is_file());
+    }
+
+    #[test]
+    fn persists_session_logs_alongside_the_specification() {
+        let root = tempfile::tempdir().unwrap();
+        let session = SessionLogger::new();
+        let session_id = session.id();
+        let specification = "# RSI\n\n## Calculation Logic\nUse close prices.";
+        let spec_path = session.write_spec_in(root.path(), specification).unwrap();
+        assert_eq!(spec_path, root.path().join(&session_id).join("spec.md"));
+
+        session.finish("succeeded");
+        session.persist_to(root.path()).unwrap();
+
+        let session_dir = root.path().join(session_id);
+        assert_eq!(
+            fs::read_to_string(session_dir.join("spec.md")).unwrap(),
+            specification
+        );
+        assert!(session_dir.join("session.json").is_file());
+        assert!(session_dir.join("timeline.html").is_file());
+    }
+
+    #[test]
+    fn does_not_overwrite_an_existing_session_directory_when_writing_spec() {
+        let root = tempfile::tempdir().unwrap();
+        let session = SessionLogger::new();
+        let session_dir = root.path().join(session.id());
+        fs::create_dir(&session_dir).unwrap();
+        fs::write(session_dir.join("existing"), b"keep").unwrap();
+
+        assert!(session.write_spec_in(root.path(), "# New spec").is_err());
+        assert_eq!(fs::read(session_dir.join("existing")).unwrap(), b"keep");
+        assert!(!session_dir.join("spec.md").exists());
     }
 
     #[test]
