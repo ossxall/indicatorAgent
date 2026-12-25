@@ -182,7 +182,7 @@ cargo run
 ```
 
 The `master` coordinates the `Interpreter`, `BabelAgent`, `specIndicator`,
-`memory_admin`, `specBuilder`, and `visualBuilder` subagents under
+`memory_admin`, and `specBuilder` subagents under
 `src/subagents/`.
 `Interpreter` rejects requests that do not ask for an indicator or lack a
 minimum specification. If the latest request is indicator source code rather
@@ -192,26 +192,18 @@ call and provides that translation as context to `specIndicator`.
 `C`, `V`, or `T` inputs, output and algorithm definitions, Zod schemas, inferred
 TypeScript types, and exactly three `fc.property(...)` properties with explicit
 code. `specBuilder` receives that contract, generates the calculation module,
-validates it with `/compiler`, and runs the property tests. The `master` passes
-the validated calculation output to `visualBuilder`, which uses the
-`open-charts/.agents/skills/open-charts-generator` skill to generate a visual
-`run(...)` layer guided by the user's chart intent. `visualBuilder` validates
-the combined indicator-and-visual contract with `/compiler`; the master saves
-the result as one combined contract. Each stage retries its own failed output.
-The calculation property tests run in an isolated environment with deterministic
-checks.
+validates it with `/compiler`, and runs the property tests. The calculation
+property tests run in an isolated environment with deterministic checks.
 Each indicator must also pass a test with 5,000 deterministic OHLCV bars. The
-calculation and visual stages each allow up to five attempts.
+calculation stage allows up to five attempts.
 
 Indicators must export `calculate(input)` and return a series of numbers or
 `null` (for example, during the warm-up period). Validated files are saved under
 `sessions/indicator/` by default (or in the directory configured by
 `INDICATOR_AGENT_OUTPUT_DIR`). Each indicator is stored in its own folder with
-the calculation TypeScript/JavaScript, a combined `.contract.ts` file containing
-both indicator and visual code, tests, a `package.json`, and a `tsconfig.json`.
-The UI receives the complete contract after it passes compiler validation and
-can render its returned chart document. The calculation output remains
-`(number | null)[]`.
+the calculation TypeScript/JavaScript, a `.contract.ts` file containing the
+validated calculation module, tests, a `package.json`, and a `tsconfig.json`.
+The calculation output is `(number | null)[]`.
 
 To rerun the tests from the indicator directory:
 

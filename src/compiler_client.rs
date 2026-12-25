@@ -30,18 +30,6 @@ pub(crate) async fn validate_calculation(
     check_response(response, stage, session)
 }
 
-pub(crate) async fn validate_contract(
-    source: &str,
-    stage: &str,
-    session: &SessionLogger,
-) -> Result<(), String> {
-    let compiler_dir = compiler_directory();
-    ensure_open_charts_built(&compiler_dir, stage, session).await?;
-    let response =
-        invoke_compiler(&compiler_dir, "compile-stdin.ts", source, stage, session).await?;
-    check_response(response, stage, session)
-}
-
 fn compiler_directory() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("compiler")
 }

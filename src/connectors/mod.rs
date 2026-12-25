@@ -498,7 +498,7 @@ fn reasoning_budget(phase: &str) -> u32 {
         } else {
             TEST_REPAIR_REASONING_MAX_TOKENS
         }
-    } else if phase.starts_with("specBuilder/code") || phase.starts_with("visualBuilder/code") {
+    } else if phase.starts_with("specBuilder/code") {
         if phase.ends_with("/retry") {
             CODE_RETRY_REASONING_MAX_TOKENS
         } else {
@@ -724,14 +724,6 @@ mod tests {
     fn generation_phases_use_their_reasoning_budgets() {
         assert_eq!(reasoning_budget("specBuilder/tests/repair"), 1_024);
         assert_eq!(reasoning_budget("specBuilder/tests/repair/retry"), 512);
-        assert_eq!(
-            reasoning_budget("visualBuilder/code"),
-            CODE_REASONING_MAX_TOKENS
-        );
-        assert_eq!(
-            reasoning_budget("visualBuilder/code/retry"),
-            CODE_RETRY_REASONING_MAX_TOKENS
-        );
         assert_eq!(reasoning_budget("specBuilder/code"), 3_072);
         assert_eq!(reasoning_budget("specBuilder/code/retry"), 1_024);
         assert_eq!(reasoning_budget("specBuilder/spec-repair"), 2_048);
@@ -745,10 +737,6 @@ mod tests {
         assert_eq!(max_output_budget("specIndicator"), 100_000);
         assert_eq!(max_output_budget("specIndicator/retry"), 100_000);
         assert_eq!(max_output_budget("specBuilder/code"), 8_192);
-        assert_eq!(
-            max_output_budget("visualBuilder/code"),
-            DEFAULT_MAX_OUTPUT_TOKENS
-        );
     }
 
     #[test]

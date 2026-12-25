@@ -8,7 +8,6 @@ use crate::{
         memory_admin::{KnowledgeFragment, MemoryAdmin},
         spec_builder::{self, BuildResult},
         spec_indicator::{self, IndicatorSpec},
-        visual_builder::{self, BuildResult as VisualBuildResult},
     },
 };
 use anyhow::Result;
@@ -38,7 +37,7 @@ struct BuildContext {
 
 /// Runs the indicator workflow:
 /// Interpreter -> optional BabelAgent -> specIndicator -> memory -> specBuilder
-/// -> visualBuilder -> save.
+/// -> save.
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn run(
     llm: &AiClient,
@@ -204,8 +203,6 @@ async fn run_pipeline(
         output_dir,
         output_dir_is_indicator_directory,
         context,
-        user_prompt,
-        &resolved_brief,
         memory_admin,
         session,
         started,
@@ -333,8 +330,6 @@ async fn build_validate_and_save(
     output_dir: &Path,
     output_dir_is_indicator_directory: bool,
     context: BuildContext,
-    latest_user_message: &str,
-    resolved_brief: &str,
     memory_admin: Option<&MemoryAdmin>,
     session: &SessionLogger,
     started: Instant,
@@ -366,38 +361,8 @@ async fn build_validate_and_save(
             javascript,
             tests,
             package_json,
-            attempts: calculation_attempts,
+            attempts,
         } => {
-            eprintln!(
-                "[indicator-agent] master passing validated specBuilder output to visualBuilder"
-            );
-            api::report_ui_progress(
-                output_dir_is_indicator_directory,
-                "Generating and validating the visual contract…",
-            );
-            let (visual_source, visual_attempts) = match visual_builder::build_and_validate(
-                llm,
-                latest_user_message,
-                resolved_brief,
-                &validated_spec,
-                &source,
-                session,
-                output_dir_is_indicator_directory,
-            )
-            .await?
-            {
-                VisualBuildResult::Passed {
-                    visual_source,
-                    attempts,
-                } => (visual_source, attempts),
-                VisualBuildResult::Failed { attempts, details } => {
-                    anyhow::bail!(
-                        "Could not validate the visual contract after {attempts} attempts. Last error:\n{details}"
-                    )
-                }
-            };
-            let contract_source = format!("{source}\n\n{visual_source}\n");
-
             // 4. Persist validated artifacts, then promote them to experience
             //    memory. A memory write failure does not invalidate the output.
             let paths = if output_dir_is_indicator_directory {
@@ -406,7 +371,7 @@ async fn build_validate_and_save(
                     &validated_spec.name,
                     &source,
                     &javascript,
-                    &contract_source,
+                    &source,
                     &tests,
                     &package_json,
                 )?
@@ -416,7 +381,7 @@ async fn build_validate_and_save(
                     &validated_spec.name,
                     &source,
                     &javascript,
-                    &contract_source,
+                    &source,
                     &tests,
                     &package_json,
                 )?
@@ -452,7 +417,7 @@ async fn build_validate_and_save(
                 javascript_path: paths.javascript,
                 contract_path: paths.contract,
                 test_path: paths.tests,
-                attempts: calculation_attempts + visual_attempts,
+                attempts,
             })
         }
         BuildResult::Failed { attempts, details } => {
