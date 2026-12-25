@@ -2,10 +2,9 @@
  * Primitive API reference for specBuilder, not a compiler entry point.
  *
  * Generated entry points export IndicatorInputSchema, IndicatorOptionsSchema,
- * calculate(input, options?), and buildVisuals(input, output, options?). Keep
- * calculation outputs as aligned finite-number/null arrays and return visual
- * descriptions separately; compiler/core/compiler.ts owns ChartDocument
- * assembly and the Open Charts adapter.
+ * calculate(input, options?), and buildVisuals(input, output, options?). Visuals
+ * use the versioned declarative v2 contract below; compiler/core/compiler.ts
+ * owns ChartDocument assembly and the Open Charts adapter.
  */
 import { z } from "zod";
 import { createOHLCV } from "./utils";
@@ -37,6 +36,114 @@ export type {
   ValuePoint,
   ValueSeriesSnapshot,
 } from "open-charts";
+
+/**
+ * Representative v2 wire format. Timestamp fields are Unix milliseconds;
+ * the compiler converts them to Open Charts Unix seconds. `source` names a
+ * calculated output property, while `values` is an inline aligned series.
+ * Custom drawing commands and visual annotations are data, never callbacks.
+ */
+export const IndicatorVisualContractV2Example = {
+  version: 2,
+  chartGroups: [
+    { id: "price", title: "Price" },
+    { id: "momentum", title: "Momentum" },
+  ],
+  visuals: [
+    {
+      id: "ema",
+      title: "EMA",
+      chartId: "price",
+      type: "line",
+      drawOrder: 0,
+      data: { source: "ema" },
+      options: { color: "#f59e0b", lineWidth: 2 },
+    },
+    {
+      id: "ema-range",
+      title: "EMA range",
+      chartId: "price",
+      type: "band",
+      drawOrder: 1,
+      upper: { source: "upper" },
+      lower: { source: "lower" },
+      options: { fillOpacity: 0.15 },
+    },
+    {
+      id: "resistance",
+      title: "Resistance",
+      chartId: "price",
+      type: "priceLine",
+      drawOrder: 2,
+      price: 105,
+      options: { lineStyle: "dashed", axisLabel: true },
+    },
+    {
+      id: "event",
+      title: "Event",
+      chartId: "price",
+      type: "timeLine",
+      drawOrder: 3,
+      time: 1_704_067_200_000,
+    },
+    {
+      id: "volume-profile",
+      title: "Volume profile",
+      chartId: "price",
+      type: "profile",
+      drawOrder: 4,
+      profiles: [
+        {
+          id: "session",
+          metric: "volume",
+          placement: {
+            type: "range",
+            startTime: 1_704_067_200_000,
+            endTime: 1_704_103_200_000,
+          },
+          bins: [{ low: 99, high: 100, value: 120 }],
+        },
+      ],
+      options: { maxWidth: 140 },
+    },
+    {
+      id: "momentum",
+      title: "Momentum",
+      chartId: "momentum",
+      type: "histogram",
+      drawOrder: 0,
+      data: { source: "histogram" },
+      options: { baseValue: 0, negativeColor: "#ef5350" },
+    },
+    {
+      id: "session-drawing",
+      title: "Session drawing",
+      chartId: "price",
+      type: "custom",
+      drawOrder: 5,
+      data: { source: "ema" },
+      commands: [
+        {
+          type: "timeRange",
+          startTime: 1_704_067_200_000,
+          endTime: 1_704_103_200_000,
+          opacity: 0.12,
+        },
+      ],
+      visual: {
+        annotations: [
+          {
+            type: "marker",
+            time: 1_704_067_200_000,
+            value: 100,
+            shape: "diamond",
+            label: "Open",
+          },
+        ],
+      },
+    },
+  ],
+} as const;
 
 export const IndicatorInputSchema = z
   .object({ C: z.array(z.number().finite()).readonly() })

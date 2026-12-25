@@ -6,6 +6,31 @@ import {
 } from "./compiler.js";
 import { createCompilerServer } from "../server.js";
 
+function makeV2ContractSource(
+  visuals: readonly unknown[],
+  chartGroups: readonly unknown[] = [{ id: "price", title: "Price" }],
+  visualsExpression?: string,
+): string {
+  return `
+    export const IndicatorInputSchema = {
+      parse(value: any) { return value; },
+    };
+    export const IndicatorOptionsSchema = {
+      parse(value: any) { return value; },
+    };
+    export function calculate(input: any) {
+      return { value: input.C };
+    }
+    export function buildVisuals() {
+      return {
+        version: 2,
+        chartGroups: ${JSON.stringify(chartGroups)},
+        visuals: ${visualsExpression ?? JSON.stringify(visuals)},
+      };
+    }
+  `;
+}
+
 test("runs a contract and returns a chart document", async () => {
   const logs: string[] = [];
   const result = await compileContract(`
@@ -210,6 +235,380 @@ test("compiles the indicator + visual contract and adapts its primitives", async
     circles?.type === "dots" ? circles.visual?.pointColors : undefined,
     [{ time: circles?.data[2]?.time, color: "#00FF00" }],
   );
+});
+
+test("compiles v2 primitive specs, chart groups, references, and custom commands", async () => {
+  const result = await compileContract(`
+    import { z } from "zod";
+    export const IndicatorInputSchema = z.object({
+      O: z.array(z.number().finite()),
+      H: z.array(z.number().finite()),
+      L: z.array(z.number().finite()),
+      C: z.array(z.number().finite()),
+      V: z.array(z.number().finite()),
+      T: z.array(z.number().int().finite()),
+    }).strict();
+    export const IndicatorOptionsSchema = z.object({}).strict();
+    type Input = z.output<typeof IndicatorInputSchema>;
+    type Output = {
+      value: (number | null)[];
+      upper: (number | null)[];
+      lower: (number | null)[];
+      histogram: (number | null)[];
+    };
+    export function calculate(input: Input): Output {
+      return {
+        value: input.C,
+        upper: input.H,
+        lower: input.L,
+        histogram: input.C.map((value) => value - input.O[0]!),
+      };
+    }
+    export function buildVisuals(input: Input, output: Output) {
+      return {
+        version: 2,
+        chartGroups: [
+          { id: "price", title: "Price" },
+          { id: "momentum", title: "Momentum" },
+        ],
+        visuals: [
+          {
+            id: "line",
+            title: "Close",
+            type: "line",
+            chartId: "price",
+            drawOrder: 0,
+            data: { source: "value" },
+            options: { color: "#ffffff", lineWidth: 2 },
+          },
+          {
+            id: "step",
+            title: "Step",
+            type: "step",
+            chartId: "price",
+            drawOrder: 1,
+            data: { values: output.value },
+          },
+          {
+            id: "dots",
+            title: "Signals",
+            type: "dots",
+            chartId: "price",
+            drawOrder: 2,
+            data: { source: "value" },
+            visual: {
+              pointColors: [{ time: input.T[2]!, color: "#00ff00" }],
+              annotations: [{
+                type: "marker",
+                time: input.T[3]!,
+                value: output.value[3]!,
+                shape: "diamond",
+                label: "Signal",
+              }],
+            },
+          },
+          {
+            id: "area",
+            title: "Area",
+            type: "area",
+            chartId: "price",
+            drawOrder: 3,
+            data: { source: "value" },
+            options: { layer: "background" },
+          },
+          {
+            id: "band",
+            title: "Range",
+            type: "band",
+            chartId: "price",
+            drawOrder: 4,
+            upper: { source: "upper" },
+            lower: { source: "lower" },
+            options: { fillOpacity: 0.15 },
+          },
+          {
+            id: "profile",
+            title: "Volume profile",
+            type: "profile",
+            chartId: "price",
+            drawOrder: 5,
+            profiles: [{
+              id: "window",
+              bins: [{ low: 10, high: 11, value: 4 }],
+              placement: {
+                type: "range",
+                startTime: input.T[0]!,
+                endTime: input.T[2]!,
+              },
+            }],
+            options: { maxWidth: 120 },
+          },
+          {
+            id: "price-level",
+            title: "Resistance",
+            type: "priceLine",
+            chartId: "price",
+            drawOrder: 6,
+            price: 12,
+            options: { lineStyle: "dashed", axisLabel: false },
+          },
+          {
+            id: "event-time",
+            title: "Event",
+            type: "timeLine",
+            chartId: "price",
+            drawOrder: 7,
+            time: input.T[1]!,
+          },
+          {
+            id: "custom",
+            title: "Custom drawings",
+            type: "custom",
+            chartId: "price",
+            drawOrder: 8,
+            data: { source: "value" },
+            commands: [
+              {
+                type: "line",
+                points: [
+                  { time: input.T[0]!, value: 10 },
+                  { time: input.T[1]!, value: 11 },
+                ],
+                extend: "right",
+              },
+              {
+                type: "rectangle",
+                startTime: input.T[0]!,
+                endTime: input.T[2]!,
+                topValue: 12,
+                bottomValue: 9,
+                fillOpacity: 0.25,
+              },
+              {
+                type: "timeRange",
+                startTime: input.T[1]!,
+                endTime: input.T[3]!,
+                opacity: 0.1,
+              },
+            ],
+          },
+          {
+            id: "histogram",
+            title: "Momentum histogram",
+            type: "histogram",
+            chartId: "momentum",
+            data: { source: "histogram" },
+            options: { baseValue: 0, negativeColor: "#ff0000" },
+          },
+        ],
+      };
+    }
+  `);
+
+  assert.equal(result.ok, true, result.ok ? undefined : result.errors.join("\n"));
+  if (!result.ok) return;
+
+  assert.deepEqual(
+    result.document.charts.map((chart) => chart.id),
+    ["price", "momentum"],
+  );
+  const priceSeries = result.document.charts[0]?.series;
+  assert.deepEqual(
+    priceSeries?.map((series) => series.type),
+    [
+      "candles",
+      "line",
+      "step",
+      "dots",
+      "area",
+      "band",
+      "profile",
+      "priceLine",
+      "timeLine",
+      "custom",
+    ],
+  );
+  assert.deepEqual(
+    result.document.charts[1]?.series.map((series) => series.type),
+    ["histogram"],
+  );
+
+  const timelineStart = result.document.charts[0]?.series[0]?.data[0]?.time;
+  const eventTime = priceSeries?.find((series) => series.id === "event-time");
+  assert.equal(
+    eventTime?.type === "timeLine" ? eventTime.time : undefined,
+    (timelineStart ?? 0) + 3600,
+  );
+  const custom = priceSeries?.find((series) => series.id === "custom");
+  assert.deepEqual(
+    custom?.type === "custom"
+      ? custom.commands.map((command) => command.type)
+      : undefined,
+    ["line", "rectangle", "timeRange"],
+  );
+  assert.equal(
+    custom?.type === "custom" && custom.commands[0]?.type === "line"
+      ? custom.commands[0].points[0]?.time
+      : undefined,
+    timelineStart,
+  );
+  assert.equal(
+    custom?.type === "custom" && custom.commands[1]?.type === "rectangle"
+      ? custom.commands[1].startTime
+      : undefined,
+    timelineStart,
+  );
+  assert.equal(
+    custom?.type === "custom" && custom.commands[2]?.type === "timeRange"
+      ? custom.commands[2].endTime
+      : undefined,
+    (timelineStart ?? 0) + 10_800,
+  );
+  const profile = priceSeries?.find((series) => series.id === "profile");
+  assert.equal(
+    profile?.type === "profile" &&
+      profile.profiles[0]?.placement.type === "range"
+      ? profile.profiles[0].placement.startTime
+      : undefined,
+    timelineStart,
+  );
+  const dots = priceSeries?.find((series) => series.id === "dots");
+  assert.equal(
+    dots?.type === "dots" ? dots.visual?.pointColors[0]?.time : undefined,
+    (timelineStart ?? 0) + 7200,
+  );
+});
+
+test("rejects malformed v2 visual specifications", async (t) => {
+  const cases: Array<{
+    name: string;
+    visuals: unknown[];
+    match: RegExp;
+    chartGroups?: unknown[];
+  }> = [
+    {
+      name: "unknown primitive kind",
+      visuals: [{ id: "bad", title: "Bad", chartId: "price", type: "unknown" }],
+      match: /unknown primitive type/,
+    },
+    {
+      name: "missing output reference",
+      visuals: [{
+        id: "bad",
+        title: "Bad",
+        chartId: "price",
+        type: "line",
+        data: { source: "missing" },
+      }],
+      match: /references missing output series/,
+    },
+    {
+      name: "misaligned inline series",
+      visuals: [{
+        id: "bad",
+        title: "Bad",
+        chartId: "price",
+        type: "line",
+        data: { values: [1, 2] },
+      }],
+      match: /must match timeline length/,
+    },
+    {
+      name: "invalid primitive option",
+      visuals: [{
+        id: "bad",
+        title: "Bad",
+        chartId: "price",
+        type: "line",
+        data: { source: "value" },
+        options: { lineWidth: 10 },
+      }],
+      match: /lineWidth must be between/,
+    },
+    {
+      name: "duplicate IDs within a chart",
+      visuals: [
+        { id: "same", title: "One", chartId: "price", type: "line", data: { source: "value" } },
+        { id: "same", title: "Two", chartId: "price", type: "dots", data: { source: "value" } },
+      ],
+      match: /Series IDs must be unique/,
+    },
+    {
+      name: "misaligned custom drawing point",
+      visuals: [{
+        id: "bad",
+        title: "Bad",
+        chartId: "price",
+        type: "custom",
+        data: { source: "value" },
+        commands: [{
+          type: "line",
+          points: [{ time: 1, value: 2 }],
+        }],
+      }],
+      match: /not aligned with the OHLCV timeline/,
+    },
+    {
+      name: "executable callback field",
+      visuals: [{
+        id: "bad",
+        title: "Bad",
+        chartId: "price",
+        type: "line",
+        data: { source: "value" },
+        draw: "not allowed",
+      }],
+      match: /unsupported field 'draw'/,
+    },
+    {
+      name: "duplicate chart groups",
+      chartGroups: [
+        { id: "price", title: "Price" },
+        { id: "price", title: "Duplicate" },
+      ],
+      visuals: [],
+      match: /Chart group IDs must be unique/,
+    },
+  ];
+
+  for (const testCase of cases) {
+    await t.test(testCase.name, async () => {
+      const source = makeV2ContractSource(
+        testCase.visuals,
+        testCase.chartGroups,
+      );
+      const result = await compileContract(source);
+      assert.equal(result.ok, false);
+      if (result.ok) return;
+      assert.match(result.errors.join("\n"), testCase.match);
+    });
+  }
+});
+
+test("rejects non-finite inline v2 values", async () => {
+  const source = makeV2ContractSource(
+    [],
+    [{ id: "price", title: "Price" }],
+    `[
+      {
+        id: "bad",
+        title: "Bad",
+        chartId: "price",
+        type: "line",
+        data: {
+          values: Array.from(
+            { length: 1000 },
+            (_, index) => index === 4 ? Number.NaN : 1,
+          ),
+        },
+      },
+    ]`,
+  );
+  const result = await compileContract(source);
+
+  assert.equal(result.ok, false);
+  if (result.ok) return;
+  assert.match(result.errors.join("\n"), /invalid value at index 4/);
 });
 
 test("requires all indicator and visual contract exports together", async () => {
