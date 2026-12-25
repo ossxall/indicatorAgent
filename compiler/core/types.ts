@@ -1,4 +1,9 @@
-import type { ChartDocument } from "open-charts";
+import type { ChartDocument, OHLCV } from "open-charts";
+
+export interface ContractContext {
+  readonly ChartGenerator: typeof import("open-charts").ChartGenerator;
+  readonly ohlcvData: readonly OHLCV[];
+}
 
 export interface CompileSuccess {
   ok: true;

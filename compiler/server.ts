@@ -47,11 +47,10 @@ async function handleRequest(
 
   if (request.method === "GET" && requestUrl.pathname === "/api/contract") {
     const source = await readFile(CONTRACT_PATH, "utf8");
-    const contract = extractContract(source);
     console.info(
-      `[server:${requestId}] Loaded the editor contract (${contract.length} characters).`,
+      `[server:${requestId}] Loaded the editor contract (${source.length} characters).`,
     );
-    sendJson(response, 200, { source: contract });
+    sendJson(response, 200, { source });
     return;
   }
 
@@ -107,24 +106,6 @@ async function readJson(request: IncomingMessage): Promise<unknown> {
   } catch {
     throw new HttpError("Request body must be valid JSON.", 400);
   }
-}
-
-function extractContract(fileContents: string): string {
-  const startMarker = "// CONTRACT START";
-  const endMarker = "// CONTRACT END";
-  const start = fileContents.indexOf(startMarker);
-  const end = fileContents.indexOf(endMarker, start + startMarker.length);
-
-  if (start < 0 || end < 0) {
-    throw new Error("Could not find the contract markers in compiler/index.ts.");
-  }
-
-  const contentStart = fileContents.indexOf("\n", start + startMarker.length);
-  if (contentStart < 0 || contentStart >= end) {
-    throw new Error("The contract block is empty.");
-  }
-
-  return fileContents.slice(contentStart + 1, end).trim();
 }
 
 function sendJson(

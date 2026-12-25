@@ -34,28 +34,28 @@ npm install
 Start the compiler server in one terminal:
 
 ```sh
-cd test/compiler
-npm install
-npm start
+npm --prefix open-charts install
+npm --prefix compiler install
+npm --prefix compiler start
 ```
 
 Then start the UI in another terminal:
 
 ```sh
-cd test/ui
-npm install
-npm run dev
+npm --prefix ui install
+npm --prefix ui run dev
 ```
 
-The compiler serves the code between the contract markers in
-`test/compiler/index.ts`. A contract must export `run({ ohlcvData,
-ChartGenerator })` and return the result of `chart.build()`.
+The compiler serves the complete contract source in `compiler/index.ts`. A
+contract must export `run({ ohlcvData, ChartGenerator })` and return a
+`ChartDocument`, normally from `chart.build()`. The agent writes unified
+contracts to `sessions/<session_id>/indicator/contract.ts` and validates them
+through the compiler's stdin entry point.
 
 Run the compiler tests with:
 
 ```sh
-cd test/compiler
-npm test
+npm --prefix compiler test
 ```
 
 ### Compile and Hot-Reload for Development

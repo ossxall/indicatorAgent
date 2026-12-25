@@ -258,6 +258,7 @@ test("serves and compiles the contract from index.ts", async () => {
     assert.equal(contractResponse.status, 200);
     const { source } = (await contractResponse.json()) as { source: string };
     assert.match(source, /export function run/);
+    assert.doesNotMatch(source, /CONTRACT START|CONTRACT END/);
 
     const compileResponse = await fetch(`${baseUrl}/api/compile`, {
       method: "POST",

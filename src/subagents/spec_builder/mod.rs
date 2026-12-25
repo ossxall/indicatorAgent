@@ -1,3 +1,3 @@
 mod workflow;
 
-pub(crate) use workflow::{SpecBuilderResult, build};
+pub(crate) use workflow::build;

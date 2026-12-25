@@ -25,6 +25,28 @@ pub(crate) struct OpenCodeBuildResult {
     pub(crate) generated_files: Vec<String>,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum OpenCodeTask {
+    SpecBuilder,
+    ContractBuilder,
+}
+
+impl OpenCodeTask {
+    fn stage(self) -> &'static str {
+        match self {
+            Self::SpecBuilder => "specBuilder",
+            Self::ContractBuilder => "contractBuilder",
+        }
+    }
+
+    fn title(self) -> &'static str {
+        match self {
+            Self::SpecBuilder => "implementation",
+            Self::ContractBuilder => "contract",
+        }
+    }
+}
+
 #[derive(Clone)]
 struct ApiClient {
     client: Client,
@@ -261,6 +283,7 @@ impl ApiClient {
         workflow_session_id: &str,
         agent: &str,
         model: &ModelReference,
+        task: OpenCodeTask,
     ) -> Result<String> {
         let output_relative = output_directory
             .strip_prefix(project_root)
@@ -268,12 +291,12 @@ impl ApiClient {
             .to_string_lossy()
             .replace('\\', "/");
         let output_absolute = output_directory.to_string_lossy().replace('\\', "/");
-        let permissions = builder_permissions(&output_relative, &output_absolute);
+        let permissions = builder_permissions(&output_relative, &output_absolute, task);
         let project_directory = project_root.to_string_lossy().into_owned();
         let response = self
             .post("/api/session")
             .json(&CreateSessionRequest {
-                title: format!("Indicator implementation {workflow_session_id}"),
+                title: format!("Indicator {} {workflow_session_id}", task.title()),
                 agent,
                 model,
                 location: SessionLocation {
@@ -390,6 +413,47 @@ pub(crate) async fn implement_with_opencode(
     workflow_session_id: &str,
     prompt: &str,
 ) -> Result<OpenCodeBuildResult> {
+    run_opencode(
+        config,
+        session,
+        project_root,
+        output_directory,
+        workflow_session_id,
+        prompt,
+        OpenCodeTask::SpecBuilder,
+    )
+    .await
+}
+
+pub(crate) async fn compose_contract_with_opencode(
+    config: &OpenCodeServerConfig,
+    session: &SessionLogger,
+    project_root: &Path,
+    output_directory: &Path,
+    workflow_session_id: &str,
+    prompt: &str,
+) -> Result<OpenCodeBuildResult> {
+    run_opencode(
+        config,
+        session,
+        project_root,
+        output_directory,
+        workflow_session_id,
+        prompt,
+        OpenCodeTask::ContractBuilder,
+    )
+    .await
+}
+
+async fn run_opencode(
+    config: &OpenCodeServerConfig,
+    session: &SessionLogger,
+    project_root: &Path,
+    output_directory: &Path,
+    workflow_session_id: &str,
+    prompt: &str,
+    task: OpenCodeTask,
+) -> Result<OpenCodeBuildResult> {
     let model = parse_model_reference(&config.model)?;
     let project_root = project_root
         .canonicalize()
@@ -434,10 +498,11 @@ pub(crate) async fn implement_with_opencode(
                 workflow_session_id,
                 &config.agent,
                 &model,
+                task,
             )
             .await?;
         session.record(
-            "specBuilder",
+            task.stage(),
             "opencode_session_created",
             None,
             None,
@@ -448,7 +513,7 @@ pub(crate) async fn implement_with_opencode(
         client.submit_prompt(&opencode_session_id, prompt).await?;
         client.wait_for_session(&opencode_session_id).await?;
         client.verify_session(&opencode_session_id).await?;
-        let generated_files = validate_generated_files(&project_root, &output_directory)?;
+        let generated_files = validate_generated_files(&project_root, &output_directory, task)?;
 
         Ok(OpenCodeBuildResult {
             session_id: opencode_session_id,
@@ -529,7 +594,11 @@ fn normalize_server_url(raw: &str, has_password: bool) -> Result<String> {
     Ok(url.as_str().trim_end_matches('/').to_owned())
 }
 
-fn builder_permissions(relative_output: &str, absolute_output: &str) -> Vec<PermissionRule> {
+fn builder_permissions(
+    relative_output: &str,
+    absolute_output: &str,
+    task: OpenCodeTask,
+) -> Vec<PermissionRule> {
     let mut rules = vec![
         permission("*", "*", "deny"),
         permission("read", "*", "allow"),
@@ -537,11 +606,22 @@ fn builder_permissions(relative_output: &str, absolute_output: &str) -> Vec<Perm
         permission("read", "*.env.example", "allow"),
         permission("glob", "*", "allow"),
         permission("edit", "*", "deny"),
-        permission("edit", &format!("{relative_output}/**"), "allow"),
-        permission("edit", &format!("{absolute_output}/**"), "allow"),
     ];
+    let relative_edit = match task {
+        OpenCodeTask::SpecBuilder => format!("{relative_output}/**"),
+        OpenCodeTask::ContractBuilder => format!("{relative_output}/contract.ts"),
+    };
+    let absolute_edit = match task {
+        OpenCodeTask::SpecBuilder => format!("{absolute_output}/**"),
+        OpenCodeTask::ContractBuilder => format!("{absolute_output}/contract.ts"),
+    };
+    rules.push(permission("edit", &relative_edit, "allow"));
+    rules.push(permission("edit", &absolute_edit, "allow"));
     // Keep this explicit: shell access is not needed to write the generated files.
     rules.push(permission("shell", "*", "deny"));
+    if task == OpenCodeTask::ContractBuilder {
+        rules.push(permission("skill", "open-charts-generator", "allow"));
+    }
     rules
 }
 
@@ -564,48 +644,64 @@ fn generate_server_password() -> Result<String> {
     Ok(password)
 }
 
-fn validate_generated_files(project_root: &Path, output_directory: &Path) -> Result<Vec<String>> {
+fn validate_generated_files(
+    project_root: &Path,
+    output_directory: &Path,
+    task: OpenCodeTask,
+) -> Result<Vec<String>> {
     let mut paths = Vec::new();
     collect_generated_files(output_directory, &mut paths)?;
-    let is_typescript = |path: &Path| {
-        matches!(
-            path.extension().and_then(|extension| extension.to_str()),
-            Some("ts" | "tsx")
-        )
-    };
-    let has_implementation = paths.iter().any(|path| {
-        is_typescript(path)
-            && !path
-                .file_name()
-                .and_then(|name| name.to_str())
-                .is_some_and(|name| {
-                    name.ends_with(".test.ts")
-                        || name.ends_with(".spec.ts")
-                        || name.ends_with(".test.tsx")
-                        || name.ends_with(".spec.tsx")
-                        || name.ends_with(".d.ts")
-                })
-    });
-    if !has_implementation {
-        bail!("OpenCode finished without generating a TypeScript implementation");
-    }
-    if !paths
-        .iter()
-        .any(|path| path == &output_directory.join("visual.ts"))
-    {
-        bail!("OpenCode finished without generating the required visual.ts module");
-    }
-    if !paths.iter().any(|path| {
-        path.file_name()
-            .and_then(|name| name.to_str())
-            .is_some_and(|name| {
-                name.ends_with(".test.ts")
-                    || name.ends_with(".spec.ts")
-                    || name.ends_with(".test.tsx")
-                    || name.ends_with(".spec.tsx")
-            })
-    }) {
-        bail!("OpenCode finished without generating TypeScript tests");
+    match task {
+        OpenCodeTask::SpecBuilder => {
+            let is_typescript = |path: &Path| {
+                matches!(
+                    path.extension().and_then(|extension| extension.to_str()),
+                    Some("ts" | "tsx")
+                )
+            };
+            let has_implementation = paths.iter().any(|path| {
+                is_typescript(path)
+                    && !path
+                        .file_name()
+                        .and_then(|name| name.to_str())
+                        .is_some_and(|name| {
+                            name.ends_with(".test.ts")
+                                || name.ends_with(".spec.ts")
+                                || name.ends_with(".test.tsx")
+                                || name.ends_with(".spec.tsx")
+                                || name.ends_with(".d.ts")
+                        })
+            });
+            if !has_implementation {
+                bail!("OpenCode finished without generating a TypeScript implementation");
+            }
+            if !paths
+                .iter()
+                .any(|path| path == &output_directory.join("visual.ts"))
+            {
+                bail!("OpenCode finished without generating the required visual.ts module");
+            }
+            if !paths.iter().any(|path| {
+                path.file_name()
+                    .and_then(|name| name.to_str())
+                    .is_some_and(|name| {
+                        name.ends_with(".test.ts")
+                            || name.ends_with(".spec.ts")
+                            || name.ends_with(".test.tsx")
+                            || name.ends_with(".spec.tsx")
+                    })
+            }) {
+                bail!("OpenCode finished without generating TypeScript tests");
+            }
+        }
+        OpenCodeTask::ContractBuilder => {
+            if !paths
+                .iter()
+                .any(|path| path == &output_directory.join("contract.ts"))
+            {
+                bail!("OpenCode finished without generating the required contract.ts module");
+            }
+        }
     }
 
     let mut relative = paths
@@ -764,7 +860,6 @@ mod tests {
         )
         .await
         .unwrap();
-        server.abort();
 
         assert_eq!(result.session_id, "ses_test");
         assert_eq!(result.server_version, "test-version");
@@ -801,6 +896,43 @@ mod tests {
                 "variant": "high"
             })
         );
+
+        fs::write(
+            output_directory.join("contract.ts"),
+            "export function run(context) { return context; }\n",
+        )
+        .unwrap();
+        let contract_result = compose_contract_with_opencode(
+            &config,
+            &SessionLogger::new(),
+            project_root.path(),
+            &output_directory,
+            "run-1",
+            "Compose the unified contract.",
+        )
+        .await
+        .unwrap();
+        assert_eq!(contract_result.session_id, "ses_test");
+
+        let contract_request = state.create_request.lock().await.clone().unwrap();
+        let contract_permissions = contract_request["permissions"].as_array().unwrap();
+        assert!(contract_permissions.iter().any(|rule| {
+            rule["action"] == "skill"
+                && rule["resource"] == "open-charts-generator"
+                && rule["effect"] == "allow"
+        }));
+        assert!(contract_permissions.iter().any(|rule| {
+            rule["action"] == "edit"
+                && rule["resource"] == "sessions/run-1/indicator/contract.ts"
+                && rule["effect"] == "allow"
+        }));
+        assert!(!contract_permissions.iter().any(|rule| {
+            rule["action"] == "edit"
+                && rule["resource"] == "sessions/run-1/indicator/**"
+                && rule["effect"] == "allow"
+        }));
+        assert_eq!(contract_request["title"], "Indicator contract run-1");
+        server.abort();
     }
 
     #[test]
@@ -857,23 +989,49 @@ mod tests {
         let output_directory = project_root.path().join("indicator");
         fs::create_dir_all(&output_directory).unwrap();
         fs::write(output_directory.join("README.md"), "No implementation").unwrap();
-        assert!(validate_generated_files(project_root.path(), &output_directory).is_err());
+        assert!(
+            validate_generated_files(
+                project_root.path(),
+                &output_directory,
+                OpenCodeTask::SpecBuilder
+            )
+            .is_err()
+        );
 
         fs::write(output_directory.join("index.ts"), "export {};\n").unwrap();
-        assert!(validate_generated_files(project_root.path(), &output_directory).is_err());
+        assert!(
+            validate_generated_files(
+                project_root.path(),
+                &output_directory,
+                OpenCodeTask::SpecBuilder
+            )
+            .is_err()
+        );
         fs::write(
             output_directory.join("index.test.ts"),
             "import test from 'node:test';\n",
         )
         .unwrap();
-        assert!(validate_generated_files(project_root.path(), &output_directory).is_err());
+        assert!(
+            validate_generated_files(
+                project_root.path(),
+                &output_directory,
+                OpenCodeTask::SpecBuilder
+            )
+            .is_err()
+        );
         fs::write(
             output_directory.join("visual.ts"),
             "export const visual = true;\n",
         )
         .unwrap();
         assert_eq!(
-            validate_generated_files(project_root.path(), &output_directory).unwrap(),
+            validate_generated_files(
+                project_root.path(),
+                &output_directory,
+                OpenCodeTask::SpecBuilder
+            )
+            .unwrap(),
             [
                 "indicator/README.md",
                 "indicator/index.test.ts",
@@ -890,6 +1048,66 @@ mod tests {
         fs::create_dir_all(&output_directory).unwrap();
         fs::write(output_directory.join("index.ts"), "").unwrap();
 
-        assert!(validate_generated_files(project_root.path(), &output_directory).is_err());
+        assert!(
+            validate_generated_files(
+                project_root.path(),
+                &output_directory,
+                OpenCodeTask::SpecBuilder
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn contract_builder_requires_contract_file_and_grants_only_its_skill() {
+        let project_root = tempfile::tempdir().unwrap();
+        let output_directory = project_root.path().join("indicator");
+        fs::create_dir_all(&output_directory).unwrap();
+        fs::write(output_directory.join("index.ts"), "export {};\n").unwrap();
+        assert!(
+            validate_generated_files(
+                project_root.path(),
+                &output_directory,
+                OpenCodeTask::ContractBuilder
+            )
+            .is_err()
+        );
+
+        fs::write(
+            output_directory.join("contract.ts"),
+            "export function run(context) { return context; }\n",
+        )
+        .unwrap();
+        assert!(
+            validate_generated_files(
+                project_root.path(),
+                &output_directory,
+                OpenCodeTask::ContractBuilder
+            )
+            .is_ok()
+        );
+
+        let spec_builder_permissions =
+            builder_permissions("indicator", "/tmp/indicator", OpenCodeTask::SpecBuilder);
+        assert!(
+            !spec_builder_permissions
+                .iter()
+                .any(|rule| { rule.action == "skill" && rule.resource == "open-charts-generator" })
+        );
+        let contract_builder_permissions =
+            builder_permissions("indicator", "/tmp/indicator", OpenCodeTask::ContractBuilder);
+        assert!(contract_builder_permissions.iter().any(|rule| {
+            rule.action == "skill"
+                && rule.resource == "open-charts-generator"
+                && rule.effect == "allow"
+        }));
+        assert!(contract_builder_permissions.iter().any(|rule| {
+            rule.action == "edit"
+                && rule.resource == "indicator/contract.ts"
+                && rule.effect == "allow"
+        }));
+        assert!(!contract_builder_permissions.iter().any(|rule| {
+            rule.action == "edit" && rule.resource == "indicator/**" && rule.effect == "allow"
+        }));
     }
 }

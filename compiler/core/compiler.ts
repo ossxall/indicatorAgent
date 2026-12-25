@@ -1,9 +1,10 @@
 import * as ts from "typescript";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { ChartGenerator, type ChartDocument, type OHLCV } from "open-charts";
+import { ChartGenerator, type ChartDocument } from "open-charts";
 import { createOHLCV } from "../utils.js";
 import type {
+  ContractContext,
   CompileResponse,
   SourceValidationResponse,
 } from "./types.js";
@@ -27,13 +28,8 @@ const SERIES_TYPES = new Set([
   "custom",
 ]);
 
-interface ContractContext {
-  readonly ChartGenerator: typeof ChartGenerator;
-  readonly ohlcvData: readonly OHLCV[];
-}
-
 type ContractModule = {
-  run?: (context: ContractContext) => unknown | Promise<unknown>;
+  run?: (context: ContractContext) => ChartDocument | Promise<ChartDocument>;
 };
 
 export interface CompileOptions {
@@ -423,10 +419,7 @@ function typeCheckContract(source: string, sourceFile: ts.SourceFile): string[] 
   const typedSource = applyEdits(source, edits);
   const checkSource = `${typedSource}
 
-type __ContractContext = {
-  readonly ChartGenerator: typeof import("open-charts").ChartGenerator;
-  readonly ohlcvData: readonly import("open-charts").OHLCV[];
-};
+type __ContractContext = import("./types.js").ContractContext;
 const __checkedRun: (
   context: __ContractContext,
 ) => import("open-charts").ChartDocument | Promise<import("open-charts").ChartDocument> = run;

@@ -5,8 +5,9 @@ use crate::{
     session::SessionLogger,
     subagents::{
         babel_agent,
+        contract_builder::{self, ContractBuilderResult},
         interpreter::{self, InterpreterResult},
-        spec_builder::{self, SpecBuilderResult},
+        spec_builder,
         spec_indicator::{self, SpecIndicatorResult},
     },
 };
@@ -20,16 +21,18 @@ pub(crate) enum RunOutcome {
     Blocked {
         questions: String,
     },
-    ImplementationCreated {
+    ContractCreated {
         path: PathBuf,
         implementation_directory: PathBuf,
-        opencode_session_id: String,
+        contract_path: PathBuf,
+        spec_builder_opencode_session_id: String,
+        contract_builder_opencode_session_id: String,
         generated_files: Vec<String>,
     },
 }
 
-/// Routes accepted indicator requests through calculation translation, when needed,
-/// and implements the resulting session-scoped technical specification.
+/// Coordinates the indicator workflow from request interpretation through contract
+/// generation and compiler validation.
 pub(crate) async fn run(
     llm: &AiClient,
     opencode_server: &OpenCodeServerConfig,
@@ -102,11 +105,7 @@ pub(crate) async fn run(
                             is_ui_request,
                             "Specification saved. Starting implementation…",
                         );
-                        let SpecBuilderResult {
-                            opencode_session_id,
-                            generated_files,
-                            ..
-                        } = spec_builder::build(
+                        let spec_builder_result = spec_builder::build(
                             opencode_server,
                             session,
                             &path,
@@ -115,10 +114,32 @@ pub(crate) async fn run(
                         )
                         .await
                         .context("specBuilder could not implement the specification")?;
-                        Ok(RunOutcome::ImplementationCreated {
+                        api::report_ui_progress(
+                            is_ui_request,
+                            "Implementation created. Building the compiler contract…",
+                        );
+                        eprintln!("[indicator-agent] master dispatching to contractBuilder");
+                        let ContractBuilderResult {
+                            contract_path,
+                            opencode_session_id: contract_builder_opencode_session_id,
+                            generated_files,
+                            ..
+                        } = contract_builder::build(
+                            opencode_server,
+                            session,
+                            &path,
+                            &implementation_directory,
+                            is_ui_request,
+                        )
+                        .await
+                        .context("contractBuilder could not create a compiler-valid contract")?;
+                        Ok(RunOutcome::ContractCreated {
                             path,
                             implementation_directory,
-                            opencode_session_id,
+                            contract_path,
+                            spec_builder_opencode_session_id: spec_builder_result
+                                .opencode_session_id,
+                            contract_builder_opencode_session_id,
                             generated_files,
                         })
                     }
@@ -147,10 +168,12 @@ pub(crate) async fn run(
             Some(questions.clone()),
             None,
         ),
-        Ok(RunOutcome::ImplementationCreated {
+        Ok(RunOutcome::ContractCreated {
             path,
             implementation_directory,
-            opencode_session_id,
+            contract_path,
+            spec_builder_opencode_session_id,
+            contract_builder_opencode_session_id,
             generated_files,
         }) => session.record(
             "master",
@@ -158,10 +181,12 @@ pub(crate) async fn run(
             None,
             Some(started.elapsed()),
             Some(format!(
-                "specification_path={}, implementation_directory={}, opencode_session_id={}, generated_files={}",
+                "specification_path={}, implementation_directory={}, contract_path={}, specBuilder_opencode_session_id={}, contractBuilder_opencode_session_id={}, generated_files={}",
                 path.display(),
                 implementation_directory.display(),
-                opencode_session_id,
+                contract_path.display(),
+                spec_builder_opencode_session_id,
+                contract_builder_opencode_session_id,
                 generated_files.len()
             )),
             None,

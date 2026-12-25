@@ -1,7 +1,3 @@
-//---------------------------------------------
-// CONTRACT START
-// --------------------------------------------
-
 export function run({ ohlcvData, ChartGenerator }) {
   function EMA(values: readonly number[], period = 30): number[] {
     if (!Number.isInteger(period) || period < 2 || period > 100000) {
@@ -132,8 +128,4 @@ export function run({ ohlcvData, ChartGenerator }) {
 
   return chart.build();
 }
-
-//---------------------------------------------
-// CONTRACT END
-// --------------------------------------------
 

@@ -62,7 +62,7 @@ async fn main() -> Result<()> {
     let status = match &result {
         Ok(workflow::RunOutcome::Rejected { .. }) => "rejected",
         Ok(workflow::RunOutcome::Blocked { .. }) => "blocked",
-        Ok(workflow::RunOutcome::ImplementationCreated { .. }) => "succeeded",
+        Ok(workflow::RunOutcome::ContractCreated { .. }) => "succeeded",
         Err(error) => {
             session.record(
                 "request",
@@ -111,11 +111,9 @@ async fn main() -> Result<()> {
                 message: questions.clone(),
                 session_id: session.id().to_owned(),
             },
-            Ok(workflow::RunOutcome::ImplementationCreated { .. }) => {
-                api::UiEvent::SilentCompletion
-            }
+            Ok(workflow::RunOutcome::ContractCreated { .. }) => api::UiEvent::SilentCompletion,
             Err(_) => api::UiEvent::Error {
-                message: "Indicator implementation failed. Check the agent logs and try again."
+                message: "Indicator generation failed. Check the agent logs and try again."
                     .to_owned(),
                 session_id: Some(session.id().to_owned()),
             },
@@ -286,21 +284,24 @@ async fn run(
                 None,
             );
         }
-        workflow::RunOutcome::ImplementationCreated {
+        workflow::RunOutcome::ContractCreated {
             path,
             implementation_directory,
-            opencode_session_id,
+            contract_path,
+            spec_builder_opencode_session_id,
+            contract_builder_opencode_session_id,
             generated_files,
         } => {
             eprintln!(
-                "[indicator-agent] implementation generated at {} ({} files, OpenCode session {})",
+                "[indicator-agent] compiler contract generated at {} ({} files, contractBuilder OpenCode session {})",
                 implementation_directory.display(),
                 generated_files.len(),
-                opencode_session_id
+                contract_builder_opencode_session_id
             );
             if !is_ui_request {
                 println!("Specification: {}", path.display());
                 println!("Implementation: {}", implementation_directory.display());
+                println!("Compiler contract: {}", contract_path.display());
                 println!("Session: {}", session.id());
             }
             session.record(
@@ -309,10 +310,12 @@ async fn run(
                 None,
                 Some(started.elapsed()),
                 Some(format!(
-                    "specification_path={}, implementation_directory={}, opencode_session_id={}, generated_files={}",
+                    "specification_path={}, implementation_directory={}, contract_path={}, specBuilder_opencode_session_id={}, contractBuilder_opencode_session_id={}, generated_files={}",
                     path.display(),
                     implementation_directory.display(),
-                    opencode_session_id,
+                    contract_path.display(),
+                    spec_builder_opencode_session_id,
+                    contract_builder_opencode_session_id,
                     generated_files.len()
                 )),
                 None,

@@ -10,9 +10,17 @@ that specification.
 - Rust 1.95 or later (edition 2024)
 - Credentials for the selected chat provider: OpenCode (`OPENCODE_API_KEY`) or
   OpenRouter (`OPENROUTER_API_KEY`).
-- The OpenCode CLI, configured with a model/provider, for generating the
-  implementation.
-- Node.js 22.14 or later and npm, if using the web UI.
+- The OpenCode CLI, configured with a model/provider, for implementation and
+  contract generation.
+- Node.js 22.14 or later and npm, for contract validation and the web UI.
+
+Before running the agent, install the compiler and local chart-generator
+dependencies:
+
+```sh
+npm --prefix open-charts install
+npm --prefix compiler install
+```
 
 ## Configuration
 
@@ -36,7 +44,7 @@ export OPENCODE_API_KEY="..."
 # To connect to an existing server instead:
 # export INDICATOR_AGENT_OPENCODE_SERVER_URL="http://127.0.0.1:4096"
 # export INDICATOR_AGENT_OPENCODE_SERVER_PASSWORD="..."
-# Optional OpenCode implementation settings:
+# Optional OpenCode builder settings:
 # export INDICATOR_AGENT_OPENCODE_BINARY="opencode"
 # export INDICATOR_AGENT_OPENCODE_AGENT="build"
 # export INDICATOR_AGENT_OPENCODE_MODEL="provider/model#variant"
@@ -66,8 +74,12 @@ OpenRouter defaults to `deepseek/deepseek-v4.1-flash-1214`, as in `/example/`.
 `INDICATOR_AGENT_OPENROUTER_ENDPOINT` configure each adapter separately. The
 active workflow uses this chat API for the `Interpreter`, optional `BabelAgent`
 translation, and `specIndicator` stages. After the specification is saved,
-`specBuilder` uses the OpenCode Server API to create the implementation. These
-are separate OpenCode integrations: the server uses the OpenCode CLI's local
+`specBuilder` uses the OpenCode Server API to create the implementation, then
+`contractBuilder` uses it again to combine the implementation and `visual.ts`
+into one `contract.ts` module. The root `opencode.json` registers the
+`open-charts-generator` skill from `open-charts/.agents/skills`; only the
+`contractBuilder` session is allowed to load that skill. These are separate
+OpenCode integrations: the server uses the OpenCode CLI's local
 provider configuration, not `OPENCODE_API_KEY` from the inference connector.
 By default, the agent starts `opencode serve` on a free loopback port and stops
 the process it started when the build ends. Set
@@ -76,12 +88,15 @@ servers must use HTTPS and a password. The OpenCode Server API, including its
 session-wait endpoint, is experimental, so use a compatible OpenCode CLI version.
 The builder defaults to `opencode/deepseek-v4.1-flash`. Set
 `INDICATOR_AGENT_OPENCODE_MODEL` to another OpenCode model ID (`provider/model`,
-with an optional `#variant`) to override it for the implementation session. The
-model must be available to the OpenCode server.
-The builder's session permissions restrict file edits to the current session's
-implementation directory and deny shell execution. OpenCode is expected to create
-TypeScript implementation and test files; the workflow checks that both are present,
-but does not run them.
+with an optional `#variant`) to override it for both builder sessions. The model
+must be available to the OpenCode server.
+Both builder sessions deny shell execution. `specBuilder` can edit files only in
+the current session's implementation directory and creates TypeScript
+implementation, visual, and test files. `contractBuilder` can edit only
+`contract.ts`; the workflow validates it with `/compiler` using the compiler's
+stdin entry point. If compilation fails, `contractBuilder` gets one correction
+attempt with bounded compiler diagnostics. The generated implementation and
+tests are not run by the workflow.
 
 Knowledge indexing and implementation memory modules remain in the repository
 but are not invoked by the active workflow.
@@ -95,7 +110,8 @@ Each run receives a `session_id`. On completion, all events are saved to
 saved as `sessions/<session_id>/timeline.html`, whether the run succeeds, is
 rejected, or fails. A successful specification is saved as
 `sessions/<session_id>/spec.md`, and generated TypeScript files are saved under
-`sessions/<session_id>/indicator/`. The session file includes the prompt,
+`sessions/<session_id>/indicator/`, including the compiler-validated
+`contract.ts`. The session file includes the prompt,
 generated outputs, and diagnostics; it does not include API keys or server
 passwords. On Unix, the directory and its files are created with private
 permissions; `sessions/` is excluded from Git. Events are kept in memory and
@@ -156,10 +172,13 @@ The `master` routes requests through `Interpreter`, which can reject requests
 that are not sufficiently specified indicator requests. If the request contains
 indicator source code, `BabelAgent` translates its calculations and passes that
 translation as context. `specIndicator` creates and saves a complete Markdown
-specification. `master` then dispatches to `specBuilder`, which uses the OpenCode
-Server API to create TypeScript implementation files in the session's
-`indicator/` directory. `specBuilder` is the final workflow stage. Successful
-UI requests end silently after the implementation is persisted; failures are
-reported to the UI and recorded in the session timeline.
+specification. `master` dispatches to `specBuilder`, which uses the OpenCode
+Server API to create the indicator implementation, visual module, and tests in
+the session's `indicator/` directory. After `specBuilder` succeeds, `master`
+dispatches to `contractBuilder`. It uses OpenCode and the
+`open-charts-generator` skill to combine the indicator and visual behavior into
+`contract.ts`, then validates that contract with `/compiler`. Successful UI
+requests end silently after the compiler-validated contract is persisted;
+failures are reported to the UI and recorded in the session timeline.
 
 GNU GPL V3.0 only.
