@@ -81,7 +81,10 @@ model must be available to the OpenCode server.
 The builder's session permissions restrict file edits to the current session's
 implementation directory and deny shell execution. OpenCode is expected to create
 TypeScript implementation and test files; the workflow checks that both are present,
-but does not run them.
+but does not run them. The builder loads the `open-charts-generator` skill, registered
+in `opencode.json` from `open-charts/.agents/skills`; ensure the `open-charts` checkout
+is present at that path on the OpenCode server host. The builder is permitted to load
+that skill only, while shell execution remains denied.
 
 Knowledge indexing and implementation memory modules remain in the repository
 but are not invoked by the active workflow.

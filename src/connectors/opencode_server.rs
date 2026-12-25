@@ -536,6 +536,7 @@ fn builder_permissions(relative_output: &str, absolute_output: &str) -> Vec<Perm
         permission("read", "*.env*", "deny"),
         permission("read", "*.env.example", "allow"),
         permission("glob", "*", "allow"),
+        permission("skill", "open-charts-generator", "allow"),
         permission("edit", "*", "deny"),
         permission("edit", &format!("{relative_output}/**"), "allow"),
         permission("edit", &format!("{absolute_output}/**"), "allow"),
@@ -773,6 +774,11 @@ mod tests {
         }));
         assert!(permissions.iter().any(|rule| {
             rule["action"] == "edit" && rule["resource"] == "*" && rule["effect"] == "deny"
+        }));
+        assert!(permissions.iter().any(|rule| {
+            rule["action"] == "skill"
+                && rule["resource"] == "open-charts-generator"
+                && rule["effect"] == "allow"
         }));
         assert!(permissions.iter().any(|rule| {
             rule["action"] == "shell" && rule["resource"] == "*" && rule["effect"] == "deny"
