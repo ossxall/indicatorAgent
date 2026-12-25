@@ -1,3 +1,12 @@
+/**
+ * Primitive API reference for specBuilder, not a compiler entry point.
+ *
+ * Generated entry points export IndicatorInputSchema, IndicatorOptionsSchema,
+ * calculate(input, options?), and buildVisuals(input, output, options?). Keep
+ * calculation outputs as aligned finite-number/null arrays and return visual
+ * descriptions separately; compiler/core/compiler.ts owns ChartDocument
+ * assembly and the Open Charts adapter.
+ */
 import { z } from "zod";
 import { createOHLCV } from "./utils";
 import { ChartGenerator } from "open-charts";

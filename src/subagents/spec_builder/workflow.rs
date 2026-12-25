@@ -6,8 +6,19 @@ use crate::{
 };
 use anyhow::{Context, Result, bail};
 use schemars::{JsonSchema, schema_for};
+use serde::Deserialize;
 use serde::Serialize;
-use std::{env, path::Path, time::Instant};
+use std::{
+    env,
+    path::Path,
+    process::Stdio,
+    time::{Duration, Instant},
+};
+use tokio::{
+    io::{AsyncReadExt, AsyncWriteExt},
+    process::Command,
+    time::timeout,
+};
 
 #[derive(Serialize, JsonSchema)]
 struct SpecBuilderInput {
@@ -17,6 +28,13 @@ struct SpecBuilderInput {
     specification_path: String,
     /// Project-relative directory where implementation files must be created.
     implementation_directory: String,
+}
+
+#[derive(Deserialize, JsonSchema)]
+struct CompilerValidationOutput {
+    ok: bool,
+    #[serde(default)]
+    errors: Vec<String>,
 }
 
 pub(crate) struct SpecBuilderResult {
@@ -156,11 +174,158 @@ async fn build_inner(
     )
     .await?;
 
+    session.record(
+        "specBuilder",
+        "compiler_validation_started",
+        None,
+        None,
+        Some(format!(
+            "entry_point={}",
+            implementation_directory.join("index.ts").display()
+        )),
+        None,
+        None,
+    );
+    let validation_started = Instant::now();
+    if let Err(error) =
+        validate_generated_entrypoint(&project_root, &implementation_directory).await
+    {
+        session.record(
+            "specBuilder",
+            "compiler_validation_failed",
+            None,
+            Some(validation_started.elapsed()),
+            None,
+            None,
+            Some(format!("{error:#}")),
+        );
+        return Err(error).context("generated implementation failed compiler validation");
+    }
+    session.record(
+        "specBuilder",
+        "compiler_validation_completed",
+        None,
+        Some(validation_started.elapsed()),
+        Some("indicator and visual contracts compiled successfully".to_owned()),
+        None,
+        None,
+    );
+
     Ok(SpecBuilderResult {
         opencode_session_id: session_id,
         opencode_server_version: server_version,
         generated_files,
     })
+}
+
+async fn validate_generated_entrypoint(
+    project_root: &Path,
+    implementation_directory: &Path,
+) -> Result<()> {
+    let entrypoint = implementation_directory.join("index.ts");
+    let source = tokio::fs::read_to_string(&entrypoint)
+        .await
+        .with_context(|| {
+            format!(
+                "could not read generated entry point {}",
+                entrypoint.display()
+            )
+        })?;
+    let compiler_directory = project_root.join("compiler");
+    let node_binary = env::var("INDICATOR_AGENT_NODE_BINARY")
+        .ok()
+        .filter(|value| !value.trim().is_empty())
+        .unwrap_or_else(|| "node".to_owned());
+
+    let mut child = Command::new(&node_binary)
+        .current_dir(&compiler_directory)
+        .args(["--import", "tsx", "validate-stdin.ts"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
+        .with_context(|| {
+            format!(
+                "could not start the compiler validator with '{node_binary}'; install the compiler dependencies with `npm --prefix compiler install`"
+            )
+        })?;
+
+    let mut stdin = child
+        .stdin
+        .take()
+        .context("compiler validator stdin was unavailable")?;
+    stdin
+        .write_all(source.as_bytes())
+        .await
+        .context("could not send the generated entry point to the compiler validator")?;
+    drop(stdin);
+
+    let mut stdout = child
+        .stdout
+        .take()
+        .context("compiler validator stdout was unavailable")?;
+    let stdout_reader = tokio::spawn(async move {
+        let mut bytes = Vec::new();
+        stdout.read_to_end(&mut bytes).await?;
+        Ok::<_, std::io::Error>(bytes)
+    });
+    let mut stderr = child
+        .stderr
+        .take()
+        .context("compiler validator stderr was unavailable")?;
+    let stderr_reader = tokio::spawn(async move {
+        let mut bytes = Vec::new();
+        stderr.read_to_end(&mut bytes).await?;
+        Ok::<_, std::io::Error>(bytes)
+    });
+
+    let status = match timeout(Duration::from_secs(120), child.wait()).await {
+        Ok(status) => status.context("could not wait for compiler validation")?,
+        Err(_) => {
+            child
+                .kill()
+                .await
+                .context("could not stop a timed-out compiler validator")?;
+            bail!("compiler validation exceeded the 120 second timeout");
+        }
+    };
+    let stdout = stdout_reader
+        .await
+        .context("compiler validator stdout task failed")?
+        .context("could not read compiler validator stdout")?;
+    let stderr = stderr_reader
+        .await
+        .context("compiler validator stderr task failed")?
+        .context("could not read compiler validator stderr")?;
+    let stderr = String::from_utf8_lossy(&stderr);
+
+    if !status.success() {
+        bail!(
+            "compiler validator exited with {status}: {}",
+            if stderr.trim().is_empty() {
+                "no stderr output".to_owned()
+            } else {
+                stderr.trim().to_owned()
+            }
+        );
+    }
+
+    let validation: CompilerValidationOutput = serde_json::from_slice(&stdout)
+        .with_context(|| "compiler validator returned invalid JSON")?;
+    if !validation.ok {
+        if validation.errors.is_empty() {
+            bail!("compiler validation failed without diagnostics");
+        }
+        bail!(
+            "compiler validation failed: {}",
+            validation.errors.join("\n")
+        );
+    }
+    if !validation.errors.is_empty() {
+        bail!("compiler validator returned an inconsistent success response");
+    }
+    Ok(())
 }
 
 fn project_relative_path(project_root: &Path, path: &Path) -> Result<String> {

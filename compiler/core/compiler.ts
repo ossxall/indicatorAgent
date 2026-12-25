@@ -3,6 +3,10 @@ import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { ChartGenerator, type ChartDocument, type OHLCV } from "open-charts";
 import { createOHLCV } from "../utils.js";
+import {
+  buildIndicatorVisualDocument,
+  validateIndicatorOutput,
+} from "./indicator-visual.js";
 import type {
   CompileResponse,
   SourceValidationResponse,
@@ -12,6 +16,8 @@ const OHLCV_BAR_COUNT = 1_000;
 const MAX_SOURCE_LENGTH = 200_000;
 const COMPILER_DIRECTORY = dirname(fileURLToPath(import.meta.url));
 const ZOD_MODULE_URL = import.meta.resolve("zod");
+const OPEN_CHARTS_MODULE_URL = import.meta.resolve("open-charts");
+const MILLISECONDS_PER_SECOND = 1_000;
 const SERIES_TYPES = new Set([
   "candles",
   "bars",
@@ -32,9 +38,26 @@ interface ContractContext {
   readonly ohlcvData: readonly OHLCV[];
 }
 
+interface RuntimeSchema {
+  parse(value: unknown): unknown;
+}
+
 type ContractModule = {
+  IndicatorInputSchema?: RuntimeSchema;
+  IndicatorOptionsSchema?: RuntimeSchema;
+  calculate?: (
+    input: unknown,
+    options?: unknown,
+  ) => unknown;
+  buildVisuals?: (
+    input: unknown,
+    output: unknown,
+    options?: unknown,
+  ) => unknown;
   run?: (context: ContractContext) => unknown | Promise<unknown>;
 };
+
+type ContractMode = "indicator-visual" | "run";
 
 export interface CompileOptions {
   log?: (message: string) => void;
@@ -66,19 +89,10 @@ export async function compileContract(
       ts.ScriptKind.TS,
     );
 
-    const imports = sourceFile.statements.filter(
-      (statement) =>
-        ts.isImportDeclaration(statement) ||
-        ts.isImportEqualsDeclaration(statement),
-    );
-    if (
-      imports.some(
-        (statement) =>
-          !ts.isImportDeclaration(statement) || !isZodImport(statement),
-      )
-    ) {
+    const importError = validateModuleDependencies(sourceFile);
+    if (importError !== undefined) {
       return failure(
-        "Only `import { z } from \"zod\"` is allowed. ChartGenerator and ohlcvData are supplied to run(context).",
+        importError,
         options,
       );
     }
@@ -90,8 +104,13 @@ export async function compileContract(
       );
     }
 
+    const contractModeResult = detectContractMode(sourceFile);
+    if (!contractModeResult.ok) {
+      return failure(contractModeResult.error, options);
+    }
+
     log(options, "Transpiling TypeScript to JavaScript.");
-    const runtimeSource = rewriteZodImports(source, imports);
+    const runtimeSource = rewriteAllowedModuleSpecifiers(source, sourceFile);
     const transpiled = ts.transpileModule(runtimeSource, {
       fileName: "contract.ts",
       reportDiagnostics: true,
@@ -109,8 +128,17 @@ export async function compileContract(
       log(options, `Transpilation failed with ${syntaxErrors.length} error(s).`);
       return { ok: false, errors: syntaxErrors };
     }
-    log(options, "Type-checking the complete run(context) contract.");
-    const typeErrors = typeCheckContract(source, sourceFile);
+    log(
+      options,
+      contractModeResult.mode === "indicator-visual"
+        ? "Type-checking the indicator and visual contracts."
+        : "Type-checking the run(context) contract.",
+    );
+    const typeErrors = typeCheckContract(
+      source,
+      sourceFile,
+      contractModeResult.mode,
+    );
     if (typeErrors.length > 0) {
       log(options, `Type-checking failed with ${typeErrors.length} error(s).`);
       return { ok: false, errors: typeErrors };
@@ -127,18 +155,59 @@ export async function compileContract(
     log(options, "Loading the contract module.");
     const contract = (await import(moduleUrl)) as ContractModule;
 
-    if (typeof contract.run !== "function") {
-      return failure("Contract must export a run(context) function.", options);
-    }
-
-    log(options, `Preparing ${OHLCV_BAR_COUNT} OHLCV bars and the chart API.`);
+    log(options, `Preparing ${OHLCV_BAR_COUNT} OHLCV bars.`);
     const ohlcvData = Object.freeze(
       createOHLCV(OHLCV_BAR_COUNT).map((bar) => Object.freeze(bar)),
     );
-    log(options, "Executing run(context).");
-    const result = await contract.run(
-      Object.freeze({ ChartGenerator, ohlcvData }),
-    );
+    let result: unknown;
+    if (contractModeResult.mode === "indicator-visual") {
+      const inputSchema = requireRuntimeSchema(
+        contract.IndicatorInputSchema,
+        "IndicatorInputSchema",
+      );
+      const optionsSchema = requireRuntimeSchema(
+        contract.IndicatorOptionsSchema,
+        "IndicatorOptionsSchema",
+      );
+      if (
+        typeof contract.calculate !== "function" ||
+        typeof contract.buildVisuals !== "function"
+      ) {
+        return failure(
+          "Indicator and visual contracts must export calculate and buildVisuals functions.",
+          options,
+        );
+      }
+
+      const parsedInput = inputSchema.parse(createIndicatorInput(ohlcvData));
+      validateIndicatorInput(parsedInput, ohlcvData);
+      freezeInputSeries(parsedInput);
+      const parsedOptions = optionsSchema.parse({});
+      if (!isRecord(parsedOptions)) {
+        throw new TypeError("IndicatorOptionsSchema must parse to an options object.");
+      }
+      Object.freeze(parsedOptions);
+
+      log(options, "Executing calculate(input, options).");
+      const output = contract.calculate(parsedInput, parsedOptions);
+      validateIndicatorOutput(output, ohlcvData.length);
+      log(options, "Executing buildVisuals(input, output, options).");
+      const visuals = contract.buildVisuals(
+        parsedInput,
+        output,
+        parsedOptions,
+      );
+      log(options, "Validating indicator output and adapting visuals.");
+      result = buildIndicatorVisualDocument(ohlcvData, output, visuals);
+    } else {
+      if (typeof contract.run !== "function") {
+        return failure("Contract must export a run(context) function.", options);
+      }
+      log(options, "Executing run(context).");
+      result = await contract.run(
+        Object.freeze({ ChartGenerator, ohlcvData }),
+      );
+    }
     log(options, "Contract execution completed. Validating the chart document.");
 
     const document = validateChartDocument(result);
@@ -159,6 +228,71 @@ export async function compileContract(
   } catch (error) {
     return failure(errorMessage(error), options);
   }
+}
+
+function createIndicatorInput(ohlcvData: readonly OHLCV[]): Record<string, number[]> {
+  return {
+    O: ohlcvData.map((bar) => bar.open),
+    H: ohlcvData.map((bar) => bar.high),
+    L: ohlcvData.map((bar) => bar.low),
+    C: ohlcvData.map((bar) => bar.close),
+    V: ohlcvData.map((bar) => bar.volume),
+    T: ohlcvData.map((bar) => bar.time * MILLISECONDS_PER_SECOND),
+  };
+}
+
+function validateIndicatorInput(
+  value: unknown,
+  ohlcvData: readonly OHLCV[],
+): void {
+  if (!isRecord(value)) {
+    throw new TypeError("IndicatorInputSchema must parse to an input object.");
+  }
+  for (const name of ["O", "H", "L", "C", "V", "T"] as const) {
+    const series = value[name];
+    if (!Array.isArray(series) || series.length !== ohlcvData.length) {
+      throw new TypeError(
+        `Indicator input series '${name}' must have length ${ohlcvData.length}.`,
+      );
+    }
+    for (const [index, item] of series.entries()) {
+      if (
+        !isFiniteNumber(item) ||
+        (name === "T" &&
+          (!Number.isInteger(item) ||
+            item !== ohlcvData[index]!.time * MILLISECONDS_PER_SECOND))
+      ) {
+        throw new TypeError(
+          `Indicator input series '${name}' has an invalid or misaligned value at index ${index}.`,
+        );
+      }
+    }
+  }
+
+  const times = value.T as number[];
+  for (let index = 1; index < times.length; index += 1) {
+    if (times[index]! <= times[index - 1]!) {
+      throw new TypeError("Indicator input T must be strictly increasing.");
+    }
+  }
+}
+
+function freezeInputSeries(value: unknown): void {
+  if (!isRecord(value)) return;
+  for (const series of Object.values(value)) {
+    if (Array.isArray(series)) Object.freeze(series);
+  }
+  Object.freeze(value);
+}
+
+function requireRuntimeSchema(
+  value: RuntimeSchema | undefined,
+  name: string,
+): RuntimeSchema {
+  if (!isRecord(value) || typeof value.parse !== "function") {
+    throw new TypeError(`${name} must export a schema with a parse method.`);
+  }
+  return value as unknown as RuntimeSchema;
 }
 
 export function validateCalculationModule(source: string): SourceValidationResponse {
@@ -393,36 +527,42 @@ function validateChartTimelines(document: ChartDocument): void {
   }
 }
 
-function typeCheckContract(source: string, sourceFile: ts.SourceFile): string[] {
+function typeCheckContract(
+  source: string,
+  sourceFile: ts.SourceFile,
+  mode: ContractMode,
+): string[] {
   const runFunction = sourceFile.statements.find(
     (statement): statement is ts.FunctionDeclaration =>
       ts.isFunctionDeclaration(statement) &&
       statement.name?.text === "run" &&
-      statement.modifiers?.some(
-        (modifier) => modifier.kind === ts.SyntaxKind.ExportKeyword,
-      ) === true,
+      hasModifier(statement, ts.SyntaxKind.ExportKeyword),
   );
-  if (!runFunction || runFunction.parameters.length !== 1) {
-    return [
-      "Contract must export a run(context) function with exactly one context parameter.",
-    ];
-  }
-
-  const parameter = runFunction.parameters[0];
-  if (!parameter?.name) {
-    return ["Contract run(context) must declare its context parameter."];
-  }
-
   const edits: Array<{ position: number; text: string }> = [];
-  if (!parameter.type) {
-    edits.push({
-      position: parameter.name.end,
-      text: ": __ContractContext",
-    });
-  }
-  const typedSource = applyEdits(source, edits);
-  const checkSource = `${typedSource}
 
+  if (mode === "run" || runFunction !== undefined) {
+    if (!runFunction || runFunction.parameters.length !== 1) {
+      return [
+        "Legacy contract must export a run(context) function with exactly one context parameter.",
+      ];
+    }
+
+    const parameter = runFunction.parameters[0];
+    if (!parameter?.name) {
+      return ["Contract run(context) must declare its context parameter."];
+    }
+    if (!parameter.type) {
+      edits.push({
+        position: parameter.name.end,
+        text: ": __ContractContext",
+      });
+    }
+  }
+
+  const typedSource = applyEdits(source, edits);
+  const runTypeCheck =
+    mode === "run" || runFunction !== undefined
+      ? `
 type __ContractContext = {
   readonly ChartGenerator: typeof import("open-charts").ChartGenerator;
   readonly ohlcvData: readonly import("open-charts").OHLCV[];
@@ -430,8 +570,63 @@ type __ContractContext = {
 const __checkedRun: (
   context: __ContractContext,
 ) => import("open-charts").ChartDocument | Promise<import("open-charts").ChartDocument> = run;
+`
+      : "";
+  const indicatorVisualTypeCheck =
+    mode === "indicator-visual"
+      ? `
+// Preserve the union of a parsed schema object's property types for
+// Object.values(); the standard library otherwise widens this to unknown[].
+declare global {
+  interface ObjectConstructor {
+    values<T extends object>(value: T): Array<T[keyof T]>;
+  }
+}
+const __indicatorContractInput = IndicatorInputSchema.parse({
+  O: [] as number[],
+  H: [] as number[],
+  L: [] as number[],
+  C: [] as number[],
+  V: [] as number[],
+  T: [] as number[],
+});
+const __indicatorContractOptions = IndicatorOptionsSchema.parse({});
+const __checkedCalculate: (
+  input: typeof __indicatorContractInput,
+  options?: typeof __indicatorContractOptions,
+) => ReturnType<typeof calculate> = calculate;
+const __indicatorContractOutput = __checkedCalculate(
+  __indicatorContractInput,
+  __indicatorContractOptions,
+);
+const __checkedBuildVisuals: (
+  input: typeof __indicatorContractInput,
+  output: typeof __indicatorContractOutput,
+  options?: typeof __indicatorContractOptions,
+) => unknown = buildVisuals;
+__checkedBuildVisuals(
+  __indicatorContractInput,
+  __indicatorContractOutput,
+  __indicatorContractOptions,
+);
+`
+      : "";
+  const checkSource = `${typedSource}
+${runTypeCheck}
+${indicatorVisualTypeCheck}
 `;
-  const checkFileName = resolve(COMPILER_DIRECTORY, "__contract_check__.ts");
+  return typeCheckSource(
+    checkSource,
+    resolve(COMPILER_DIRECTORY, "__contract_check__.ts"),
+    mode === "indicator-visual",
+  );
+}
+
+function typeCheckSource(
+  checkSource: string,
+  checkFileName: string,
+  ignoreGeneratedCyclicInferenceDiagnostics = false,
+): string[] {
   const compilerOptions: ts.CompilerOptions = {
     target: ts.ScriptTarget.ES2022,
     module: ts.ModuleKind.NodeNext,
@@ -470,50 +665,114 @@ const __checkedRun: (
     resolve(fileName) === checkFileName ? checkSource : originalReadFile(fileName);
 
   const program = ts.createProgram([checkFileName], compilerOptions, host);
-  return ts.getPreEmitDiagnostics(program).map(formatDiagnostic);
+  return ts
+    .getPreEmitDiagnostics(program)
+    .filter(
+      (diagnostic) =>
+        !(
+          ignoreGeneratedCyclicInferenceDiagnostics &&
+          diagnostic.code === 7022
+        ),
+    )
+    .map(formatDiagnostic);
+}
+
+interface ContractModeSuccess {
+  readonly ok: true;
+  readonly mode: ContractMode;
+}
+
+interface ContractModeFailure {
+  readonly ok: false;
+  readonly error: string;
+}
+
+function detectContractMode(
+  sourceFile: ts.SourceFile,
+): ContractModeSuccess | ContractModeFailure {
+  const exportedNames = collectExportedNames(sourceFile);
+  const indicatorVisualExports = [
+    "IndicatorInputSchema",
+    "IndicatorOptionsSchema",
+    "calculate",
+    "buildVisuals",
+  ] as const;
+  const hasAnyIndicatorVisualExport = indicatorVisualExports.some((name) =>
+    exportedNames.has(name),
+  );
+
+  if (hasAnyIndicatorVisualExport) {
+    const missingExports = indicatorVisualExports.filter(
+      (name) => !exportedNames.has(name),
+    );
+    if (missingExports.length > 0) {
+      return {
+        ok: false,
+        error: `Indicator + visual contract is incomplete. Missing exports: ${missingExports.join(", ")}.`,
+      };
+    }
+    return { ok: true, mode: "indicator-visual" };
+  }
+
+  if (exportedNames.has("run")) {
+    return { ok: true, mode: "run" };
+  }
+  return {
+    ok: false,
+    error:
+      "Contract must export a run(context) function or the complete indicator + visual exports: IndicatorInputSchema, IndicatorOptionsSchema, calculate, and buildVisuals.",
+  };
+}
+
+function collectExportedNames(sourceFile: ts.SourceFile): Set<string> {
+  const names = new Set<string>();
+  for (const statement of sourceFile.statements) {
+    if (
+      ts.isFunctionDeclaration(statement) ||
+      ts.isClassDeclaration(statement) ||
+      ts.isInterfaceDeclaration(statement) ||
+      ts.isTypeAliasDeclaration(statement)
+    ) {
+      if (hasModifier(statement, ts.SyntaxKind.ExportKeyword)) {
+        if (statement.name) names.add(statement.name.text);
+      }
+      continue;
+    }
+
+    if (ts.isVariableStatement(statement)) {
+      if (!hasModifier(statement, ts.SyntaxKind.ExportKeyword)) continue;
+      for (const declaration of statement.declarationList.declarations) {
+        if (ts.isIdentifier(declaration.name)) names.add(declaration.name.text);
+      }
+      continue;
+    }
+
+    if (
+      ts.isExportDeclaration(statement) &&
+      statement.moduleSpecifier === undefined &&
+      statement.exportClause &&
+      ts.isNamedExports(statement.exportClause)
+    ) {
+      for (const element of statement.exportClause.elements) {
+        names.add(element.name.text);
+      }
+    }
+  }
+  return names;
+}
+
+function hasModifier(
+  node: ts.Node & { modifiers?: ts.NodeArray<ts.ModifierLike> },
+  kind: ts.SyntaxKind,
+): boolean {
+  return node.modifiers?.some((modifier) => modifier.kind === kind) ?? false;
 }
 
 function typeCheckCalculation(source: string): string[] {
-  const checkFileName = resolve(COMPILER_DIRECTORY, "__calculation_check__.ts");
-  const compilerOptions: ts.CompilerOptions = {
-    target: ts.ScriptTarget.ES2022,
-    module: ts.ModuleKind.NodeNext,
-    moduleResolution: ts.ModuleResolutionKind.NodeNext,
-    strict: true,
-    noEmit: true,
-    skipLibCheck: true,
-  };
-  const host = ts.createCompilerHost(compilerOptions);
-  const originalGetSourceFile = host.getSourceFile.bind(host);
-  const originalFileExists = host.fileExists.bind(host);
-  const originalReadFile = host.readFile.bind(host);
-  host.getSourceFile = (
-    fileName,
-    languageVersion,
-    onError,
-    shouldCreateNewSourceFile,
-  ) =>
-    resolve(fileName) === checkFileName
-      ? ts.createSourceFile(
-          fileName,
-          source,
-          languageVersion,
-          true,
-          ts.ScriptKind.TS,
-        )
-      : originalGetSourceFile(
-          fileName,
-          languageVersion,
-          onError,
-          shouldCreateNewSourceFile,
-        );
-  host.fileExists = (fileName) =>
-    resolve(fileName) === checkFileName || originalFileExists(fileName);
-  host.readFile = (fileName) =>
-    resolve(fileName) === checkFileName ? source : originalReadFile(fileName);
-
-  const program = ts.createProgram([checkFileName], compilerOptions, host);
-  return ts.getPreEmitDiagnostics(program).map(formatDiagnostic);
+  return typeCheckSource(
+    source,
+    resolve(COMPILER_DIRECTORY, "__calculation_check__.ts"),
+  );
 }
 
 function applyEdits(
@@ -545,10 +804,41 @@ function containsDynamicImport(sourceFile: ts.SourceFile): boolean {
   return found;
 }
 
+function validateModuleDependencies(
+  sourceFile: ts.SourceFile,
+): string | undefined {
+  for (const statement of sourceFile.statements) {
+    if (ts.isImportEqualsDeclaration(statement)) {
+      return "Import-equals declarations are not allowed in a contract.";
+    }
+    if (ts.isImportDeclaration(statement)) {
+      const moduleName = getModuleName(statement.moduleSpecifier);
+      if (moduleName === "zod" && isZodImport(statement)) continue;
+      if (moduleName === "open-charts") continue;
+      return (
+        "Only `import { z } from \"zod\"` and imports or re-exports from " +
+        "\"open-charts\" are allowed in a contract."
+      );
+    }
+    if (
+      ts.isExportDeclaration(statement) &&
+      statement.moduleSpecifier !== undefined &&
+      getModuleName(statement.moduleSpecifier) !== "open-charts"
+    ) {
+      return "Contract re-exports are only allowed from \"open-charts\".";
+    }
+  }
+  return undefined;
+}
+
+function getModuleName(moduleSpecifier: ts.Expression): string | undefined {
+  return ts.isStringLiteral(moduleSpecifier) ? moduleSpecifier.text : undefined;
+}
+
 function isZodImport(statement: ts.ImportDeclaration): boolean {
   const clause = statement.importClause;
   if (
-    statement.moduleSpecifier.getText().slice(1, -1) !== "zod" ||
+    getModuleName(statement.moduleSpecifier) !== "zod" ||
     !clause ||
     clause.isTypeOnly ||
     clause.name ||
@@ -568,17 +858,30 @@ function isZodImport(statement: ts.ImportDeclaration): boolean {
   );
 }
 
-function rewriteZodImports(
+function rewriteAllowedModuleSpecifiers(
   source: string,
-  imports: readonly ts.Statement[],
+  sourceFile: ts.SourceFile,
 ): string {
-  const edits = imports.flatMap((statement) => {
-    if (!ts.isImportDeclaration(statement)) return [];
-    const moduleSpecifier = statement.moduleSpecifier;
+  const edits = sourceFile.statements.flatMap((statement) => {
+    const moduleSpecifier =
+      ts.isImportDeclaration(statement) ||
+      ts.isExportDeclaration(statement)
+        ? statement.moduleSpecifier
+        : undefined;
+    if (moduleSpecifier === undefined) return [];
+
+    const moduleName = getModuleName(moduleSpecifier);
+    const resolvedUrl =
+      moduleName === "zod"
+        ? ZOD_MODULE_URL
+        : moduleName === "open-charts"
+          ? OPEN_CHARTS_MODULE_URL
+          : undefined;
+    if (resolvedUrl === undefined) return [];
     return [{
       position: moduleSpecifier.getStart(),
       end: moduleSpecifier.end,
-      text: JSON.stringify(ZOD_MODULE_URL),
+      text: JSON.stringify(resolvedUrl),
     }];
   });
   return [...edits]

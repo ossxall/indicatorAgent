@@ -12,7 +12,8 @@ that specification.
   OpenRouter (`OPENROUTER_API_KEY`).
 - The OpenCode CLI, configured with a model/provider, for generating the
   implementation.
-- Node.js 22.14 or later and npm, if using the web UI.
+- Node.js 22.14 or later and npm for post-generation compiler validation and the web UI.
+  Run `npm --prefix compiler install` once to install the compiler dependencies.
 
 ## Configuration
 
@@ -42,6 +43,8 @@ export OPENCODE_API_KEY="..."
 # export INDICATOR_AGENT_OPENCODE_MODEL="provider/model#variant"
 # export INDICATOR_AGENT_OPENCODE_TIMEOUT_SECONDS=3600
 # export INDICATOR_AGENT_OPENCODE_STARTUP_TIMEOUT_SECONDS=30
+# Optional Node executable for generated-contract validation:
+# export INDICATOR_AGENT_NODE_BINARY="node"
 ```
 
 The root `config.yaml` controls chat model selection:
@@ -80,11 +83,14 @@ with an optional `#variant`) to override it for the implementation session. The
 model must be available to the OpenCode server.
 The builder's session permissions restrict file edits to the current session's
 implementation directory and deny shell execution. OpenCode is expected to create
-TypeScript implementation and test files; the workflow checks that both are present,
-but does not run them. The builder loads the `open-charts-generator` skill, registered
-in `opencode.json` from `open-charts/.agents/skills`; ensure the `open-charts` checkout
-is present at that path on the OpenCode server host. The builder is permitted to load
-that skill only, while shell execution remains denied.
+TypeScript implementation and test files. After generation, the workflow compiles and
+executes the entry point against sample OHLCV data to validate its calculation and
+visual contracts; it does not run the generated test module. The compiler requires
+the dependencies installed with `npm --prefix compiler install`. The builder loads the
+`open-charts-generator` skill, registered in `opencode.json` from
+`open-charts/.agents/skills`; ensure the `open-charts` checkout is present at that path
+on the OpenCode server host. The builder is permitted to load that skill only, while
+shell execution remains denied.
 
 Knowledge indexing and implementation memory modules remain in the repository
 but are not invoked by the active workflow.

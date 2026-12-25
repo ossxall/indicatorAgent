@@ -593,6 +593,13 @@ fn validate_generated_files(project_root: &Path, output_directory: &Path) -> Res
     if !paths.iter().any(|path| {
         path.file_name()
             .and_then(|name| name.to_str())
+            .is_some_and(|name| name == "index.ts")
+    }) {
+        bail!("OpenCode finished without generating the required index.ts entry point");
+    }
+    if !paths.iter().any(|path| {
+        path.file_name()
+            .and_then(|name| name.to_str())
             .is_some_and(|name| {
                 name.ends_with(".test.ts")
                     || name.ends_with(".spec.ts")
@@ -853,19 +860,21 @@ mod tests {
         fs::write(output_directory.join("README.md"), "No implementation").unwrap();
         assert!(validate_generated_files(project_root.path(), &output_directory).is_err());
 
-        fs::write(output_directory.join("index.ts"), "export {};\n").unwrap();
-        assert!(validate_generated_files(project_root.path(), &output_directory).is_err());
+        fs::write(output_directory.join("main.ts"), "export {};\n").unwrap();
         fs::write(
             output_directory.join("index.test.ts"),
             "import test from 'node:test';\n",
         )
         .unwrap();
+        assert!(validate_generated_files(project_root.path(), &output_directory).is_err());
+        fs::write(output_directory.join("index.ts"), "export {};\n").unwrap();
         assert_eq!(
             validate_generated_files(project_root.path(), &output_directory).unwrap(),
             [
                 "indicator/README.md",
                 "indicator/index.test.ts",
-                "indicator/index.ts"
+                "indicator/index.ts",
+                "indicator/main.ts"
             ]
         );
     }
