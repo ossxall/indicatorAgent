@@ -1,14 +1,17 @@
 # indicatorAgent
 
 Rust AI agent that turns a natural-language indicator request into a complete
-Markdown technical specification. If the request includes indicator source code,
-it also translates the calculation as context for that specification.
+Markdown technical specification and a TypeScript implementation. If the request
+includes indicator source code, it also translates the calculation as context for
+that specification.
 
 ## Requirements
 
 - Rust 1.95 or later (edition 2024)
 - Credentials for the selected chat provider: OpenCode (`OPENCODE_API_KEY`) or
   OpenRouter (`OPENROUTER_API_KEY`).
+- The OpenCode CLI, configured with a model/provider, for generating the
+  implementation.
 - Node.js 22.14 or later and npm, if using the web UI.
 
 ## Configuration
@@ -29,6 +32,15 @@ export OPENCODE_API_KEY="..."
 # To use OpenRouter, also set OPENROUTER_API_KEY and
 # INDICATOR_AGENT_PROVIDER=openrouter.
 # export INDICATOR_AGENT_OPENROUTER_MAX_OUTPUT_TOKENS=4096
+# The implementation stage starts `opencode serve` locally by default.
+# To connect to an existing server instead:
+# export INDICATOR_AGENT_OPENCODE_SERVER_URL="http://127.0.0.1:4096"
+# export INDICATOR_AGENT_OPENCODE_SERVER_PASSWORD="..."
+# Optional OpenCode implementation settings:
+# export INDICATOR_AGENT_OPENCODE_BINARY="opencode"
+# export INDICATOR_AGENT_OPENCODE_AGENT="build"
+# export INDICATOR_AGENT_OPENCODE_TIMEOUT_SECONDS=3600
+# export INDICATOR_AGENT_OPENCODE_STARTUP_TIMEOUT_SECONDS=30
 ```
 
 The root `config.yaml` controls chat model selection:
@@ -48,13 +60,26 @@ The default chat provider is OpenCode and the default model is DeepSeek V4.1
 Flash; select the provider and model in `config.yaml` or through the environment.
 For example, OpenCode supports `deepseek-v4.1-flash` and `gpt-6-luna`.
 OpenRouter defaults to `deepseek/deepseek-v4.1-flash-1214`, as in `/example/`.
-`INDICATOR_AGENT_ENDPOINT` overrides the active provider's endpoint;
+`INDICATOR_AGENT_ENDPOINT` overrides the active chat provider's endpoint;
 `INDICATOR_AGENT_OPENCODE_ENDPOINT` and
 `INDICATOR_AGENT_OPENROUTER_ENDPOINT` configure each adapter separately. The
 active workflow uses this chat API for the `Interpreter`, optional `BabelAgent`
-translation, and `specIndicator` stages. Knowledge indexing and implementation
-memory modules remain in the repository but are not invoked by the current
-workflow.
+translation, and `specIndicator` stages. After the specification is saved,
+`specBuilder` uses the OpenCode Server API to create the implementation. These
+are separate OpenCode integrations: the server uses the OpenCode CLI's local
+provider configuration, not `OPENCODE_API_KEY` from the inference connector.
+By default, the agent starts `opencode serve` on a free loopback port and stops
+the process it started when the build ends. Set
+`INDICATOR_AGENT_OPENCODE_SERVER_URL` to use an existing server instead; remote
+servers must use HTTPS and a password. The OpenCode Server API, including its
+session-wait endpoint, is experimental, so use a compatible OpenCode CLI version.
+The builder's session permissions restrict file edits to the current session's
+implementation directory and deny shell execution. OpenCode is expected to create
+TypeScript implementation and test files; the workflow checks that both are present,
+but does not run them.
+
+Knowledge indexing and implementation memory modules remain in the repository
+but are not invoked by the active workflow.
 
 The agent reports progress to `stderr`, including stage changes, timings, and
 bounded diagnostics. It does not print the API key or full model prompts or
@@ -64,11 +89,12 @@ Each run receives a `session_id`. On completion, all events are saved to
 `sessions/<session_id>/session.json` and a copy of `src/report/report.html` is
 saved as `sessions/<session_id>/timeline.html`, whether the run succeeds, is
 rejected, or fails. A successful specification is saved as
-`sessions/<session_id>/spec.md`. The session file includes the prompt, generated
-outputs, and diagnostics; it does not include the API key. On Unix, the
-directory and its files are created with private permissions; `sessions/` is
-excluded from Git. Events are kept in memory and persisted at the end of the
-workflow.
+`sessions/<session_id>/spec.md`, and generated TypeScript files are saved under
+`sessions/<session_id>/indicator/`. The session file includes the prompt,
+generated outputs, and diagnostics; it does not include API keys or server
+passwords. On Unix, the directory and its files are created with private
+permissions; `sessions/` is excluded from Git. Events are kept in memory and
+persisted at the end of the workflow.
 
 All events share an envelope with `sequence`, `timestamp_unix_ms`, `stage`, and
 `event`; the remaining fields are open JSON attributes. New attributes can be
@@ -104,7 +130,9 @@ npm --prefix ui run dev
 ```
 
 Open `http://127.0.0.1:5173`. Chat requests run through the agent API on port
-`3001`; successful requests save the generated specification in that session.
+`3001`; successful requests save the specification and generated implementation
+in that session. The chat stream reports progress and closes silently after a
+successful implementation; it does not add a completion message to the chat.
 The API serves session timelines but does not expose session JSON.
 
 ## Usage
@@ -122,8 +150,11 @@ cargo run
 The `master` routes requests through `Interpreter`, which can reject requests
 that are not sufficiently specified indicator requests. If the request contains
 indicator source code, `BabelAgent` translates its calculations and passes that
-translation as context. `specIndicator` then creates a complete Markdown
-specification. The current workflow does not generate or validate
-implementation code.
+translation as context. `specIndicator` creates and saves a complete Markdown
+specification. `master` then dispatches to `specBuilder`, which uses the OpenCode
+Server API to create TypeScript implementation files in the session's
+`indicator/` directory. `specBuilder` is the final workflow stage. Successful
+UI requests end silently after the implementation is persisted; failures are
+reported to the UI and recorded in the session timeline.
 
 GNU GPL V3.0 only.

@@ -62,7 +62,7 @@ async fn main() -> Result<()> {
     let status = match &result {
         Ok(workflow::RunOutcome::Rejected { .. }) => "rejected",
         Ok(workflow::RunOutcome::Blocked { .. }) => "blocked",
-        Ok(workflow::RunOutcome::SpecificationCreated { .. }) => "succeeded",
+        Ok(workflow::RunOutcome::ImplementationCreated { .. }) => "succeeded",
         Err(error) => {
             session.record(
                 "request",
@@ -111,17 +111,11 @@ async fn main() -> Result<()> {
                 message: questions.clone(),
                 session_id: session.id().to_owned(),
             },
-            Ok(workflow::RunOutcome::SpecificationCreated {
-                path,
-                specification,
-            }) => api::UiEvent::SpecificationCreated {
-                message: "Indicator specification created.".to_owned(),
-                session_id: session.id().to_owned(),
-                path: path.display().to_string(),
-                specification: specification.clone(),
-            },
+            Ok(workflow::RunOutcome::ImplementationCreated { .. }) => {
+                api::UiEvent::SilentCompletion
+            }
             Err(_) => api::UiEvent::Error {
-                message: "Indicator specification failed. Check the agent logs and try again."
+                message: "Indicator implementation failed. Check the agent logs and try again."
                     .to_owned(),
                 session_id: Some(session.id().to_owned()),
             },
@@ -240,15 +234,22 @@ async fn run(
         }
     };
 
-    let outcome = workflow::run(&llm, &prompt, conversation_context, is_ui_request, session)
-        .await
-        .map_err(|error| {
-            eprintln!(
-                "[indicator-agent] request failed after {:.1}s: {error:#}",
-                started.elapsed().as_secs_f64()
-            );
-            error
-        })?;
+    let outcome = workflow::run(
+        &llm,
+        &config.opencode_server,
+        &prompt,
+        conversation_context,
+        is_ui_request,
+        session,
+    )
+    .await
+    .map_err(|error| {
+        eprintln!(
+            "[indicator-agent] request failed after {:.1}s: {error:#}",
+            started.elapsed().as_secs_f64()
+        );
+        error
+    })?;
 
     match &outcome {
         workflow::RunOutcome::Rejected { reason } => {
@@ -285,13 +286,21 @@ async fn run(
                 None,
             );
         }
-        workflow::RunOutcome::SpecificationCreated { path, .. } => {
+        workflow::RunOutcome::ImplementationCreated {
+            path,
+            implementation_directory,
+            opencode_session_id,
+            generated_files,
+        } => {
             eprintln!(
-                "[indicator-agent] specification saved to {}",
-                path.display()
+                "[indicator-agent] implementation generated at {} ({} files, OpenCode session {})",
+                implementation_directory.display(),
+                generated_files.len(),
+                opencode_session_id
             );
             if !is_ui_request {
-                println!("Specification saved to {}", path.display());
+                println!("Specification: {}", path.display());
+                println!("Implementation: {}", implementation_directory.display());
                 println!("Session: {}", session.id());
             }
             session.record(
@@ -299,7 +308,13 @@ async fn run(
                 "completed",
                 None,
                 Some(started.elapsed()),
-                Some(format!("specification_path={}", path.display())),
+                Some(format!(
+                    "specification_path={}, implementation_directory={}, opencode_session_id={}, generated_files={}",
+                    path.display(),
+                    implementation_directory.display(),
+                    opencode_session_id,
+                    generated_files.len()
+                )),
                 None,
                 None,
             );

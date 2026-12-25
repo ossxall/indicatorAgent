@@ -13,6 +13,17 @@ const DEFAULT_EMBEDDING_DIMENSIONS: usize = 4096;
 pub(crate) struct Config {
     pub(crate) chat: ChatConfig,
     pub(crate) memory: MemoryConfig,
+    pub(crate) opencode_server: OpenCodeServerConfig,
+}
+
+#[derive(Clone)]
+pub(crate) struct OpenCodeServerConfig {
+    pub(crate) server_url: Option<String>,
+    pub(crate) server_password: Option<String>,
+    pub(crate) binary: String,
+    pub(crate) agent: String,
+    pub(crate) timeout_seconds: u64,
+    pub(crate) startup_timeout_seconds: u64,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -121,6 +132,28 @@ impl Config {
                 "INDICATOR_AGENT_IMPLEMENTATION_MEMORY_DB must differ from INDICATOR_AGENT_KNOWLEDGE_DB"
             );
         }
+        let opencode_server_url = optional_env_string("INDICATOR_AGENT_OPENCODE_SERVER_URL")?;
+        let opencode_server_password =
+            optional_env_string("INDICATOR_AGENT_OPENCODE_SERVER_PASSWORD")?;
+        let opencode_server_binary = env_string("INDICATOR_AGENT_OPENCODE_BINARY", "opencode")?;
+        let opencode_agent = env_string("INDICATOR_AGENT_OPENCODE_AGENT", "build")?;
+        let opencode_timeout_seconds = env_parse(
+            "INDICATOR_AGENT_OPENCODE_TIMEOUT_SECONDS",
+            3_600u64,
+            "INDICATOR_AGENT_OPENCODE_TIMEOUT_SECONDS must be a positive integer",
+        )?;
+        if opencode_timeout_seconds == 0 {
+            bail!("INDICATOR_AGENT_OPENCODE_TIMEOUT_SECONDS must be greater than zero");
+        }
+        let opencode_startup_timeout_seconds = env_parse(
+            "INDICATOR_AGENT_OPENCODE_STARTUP_TIMEOUT_SECONDS",
+            30u64,
+            "INDICATOR_AGENT_OPENCODE_STARTUP_TIMEOUT_SECONDS must be a positive integer",
+        )?;
+        if opencode_startup_timeout_seconds == 0 {
+            bail!("INDICATOR_AGENT_OPENCODE_STARTUP_TIMEOUT_SECONDS must be greater than zero");
+        }
+
         Ok(Self {
             chat: file_config.chat,
             memory: MemoryConfig {
@@ -133,19 +166,35 @@ impl Config {
                 implementation_memory_database_path,
                 implementation_memory_enabled,
             },
+            opencode_server: OpenCodeServerConfig {
+                server_url: opencode_server_url,
+                server_password: opencode_server_password,
+                binary: opencode_server_binary,
+                agent: opencode_agent,
+                timeout_seconds: opencode_timeout_seconds,
+                startup_timeout_seconds: opencode_startup_timeout_seconds,
+            },
         })
     }
 
     pub(crate) fn summary(&self) -> String {
         format!(
-            "  - knowledge_database: {}\n  - implementation_memory_database: {}\n  - implementation_memory_enabled: {}\n  - embedding_model: {}\n  - embedding_revision: {}\n  - embedding_dimensions: {}\n  - embedding_timeout_seconds: {}",
+            "  - knowledge_database: {}\n  - implementation_memory_database: {}\n  - implementation_memory_enabled: {}\n  - embedding_model: {}\n  - embedding_revision: {}\n  - embedding_dimensions: {}\n  - embedding_timeout_seconds: {}\n  - opencode_server_mode: {}\n  - opencode_binary: {}\n  - opencode_agent: {}\n  - opencode_timeout_seconds: {}",
             self.memory.database_path.display(),
             self.memory.implementation_memory_database_path.display(),
             self.memory.implementation_memory_enabled,
             self.memory.embedding_model_id,
             self.memory.embedding_model_revision,
             self.memory.embedding_dimensions,
-            self.memory.embedding_timeout_seconds
+            self.memory.embedding_timeout_seconds,
+            if self.opencode_server.server_url.is_some() {
+                "configured"
+            } else {
+                "managed-local"
+            },
+            self.opencode_server.binary,
+            self.opencode_server.agent,
+            self.opencode_server.timeout_seconds
         )
     }
 }
@@ -208,6 +257,15 @@ fn env_string(name: &str, default: &str) -> Result<String> {
         Ok(value) if !value.trim().is_empty() => Ok(value),
         Ok(_) => bail!("{name} must not be empty"),
         Err(env::VarError::NotPresent) => Ok(default.to_owned()),
+        Err(error) => Err(error).with_context(|| format!("could not read {name}")),
+    }
+}
+
+fn optional_env_string(name: &str) -> Result<Option<String>> {
+    match env::var(name) {
+        Ok(value) if !value.trim().is_empty() => Ok(Some(value)),
+        Ok(_) => bail!("{name} must not be empty"),
+        Err(env::VarError::NotPresent) => Ok(None),
         Err(error) => Err(error).with_context(|| format!("could not read {name}")),
     }
 }

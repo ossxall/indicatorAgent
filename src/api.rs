@@ -72,6 +72,8 @@ pub(crate) enum UiEvent {
     Progress {
         message: String,
     },
+    /// Internal child-process marker; the API consumes it and does not forward it over SSE.
+    SilentCompletion,
     Completed {
         message: String,
         session_id: String,
@@ -99,7 +101,11 @@ pub(crate) enum UiEvent {
 
 impl UiEvent {
     fn is_terminal(&self) -> bool {
-        !matches!(self, Self::Progress { .. })
+        !matches!(self, Self::Progress { .. } | Self::SilentCompletion)
+    }
+
+    fn is_silent_completion(&self) -> bool {
+        matches!(self, Self::SilentCompletion)
     }
 }
 
@@ -256,6 +262,7 @@ async fn generate_indicator(
         let mut stdout = BufReader::new(stdout);
         let mut line = String::new();
         let mut terminal_seen = false;
+        let mut silent_completion = false;
         loop {
             line.clear();
             match stdout.read_line(&mut line).await {
@@ -269,6 +276,10 @@ async fn generate_indicator(
 
             match serde_json::from_str::<UiEvent>(line.trim()) {
                 Ok(agent_event) => {
+                    if agent_event.is_silent_completion() {
+                        silent_completion = true;
+                        continue;
+                    }
                     terminal_seen |= agent_event.is_terminal();
                     match Event::default().json_data(agent_event) {
                         Ok(event) => {
@@ -289,7 +300,7 @@ async fn generate_indicator(
                 }
             }
         }
-        terminal_seen
+        (terminal_seen, silent_completion)
     });
     let stderr_task = tokio::spawn(async move {
         let mut line = Vec::new();
@@ -310,24 +321,28 @@ async fn generate_indicator(
                 return;
             }
         };
-        let terminal_seen = match stdout_task.await {
-            Ok(terminal_seen) => terminal_seen,
+        let (terminal_seen, silent_completion) = match stdout_task.await {
+            Ok(result) => result,
             Err(error) => {
                 eprintln!("[indicator-agent] could not collect agent events: {error}");
-                false
+                (false, false)
             }
         };
         if let Err(error) = stderr_task.await {
             eprintln!("[indicator-agent] could not relay agent logs: {error}");
         }
 
-        if !terminal_seen {
+        if should_emit_missing_result_error(
+            terminal_seen,
+            silent_completion,
+            status.as_ref().is_ok_and(|status| status.success()),
+        ) {
             let message = match status {
                 Ok(status) if status.success() => {
                     "The agent ended without a final result.".to_owned()
                 }
                 Ok(status) => {
-                    format!("Indicator specification failed ({status}). Check the agent logs.")
+                    format!("Indicator workflow failed ({status}). Check the agent logs.")
                 }
                 Err(error) => format!("The indicator agent stopped unexpectedly: {error}"),
             };
@@ -353,6 +368,14 @@ async fn generate_indicator(
                 .text("working"),
         )
         .into_response())
+}
+
+fn should_emit_missing_result_error(
+    terminal_seen: bool,
+    silent_completion: bool,
+    child_succeeded: bool,
+) -> bool {
+    !terminal_seen && !(silent_completion && child_succeeded)
 }
 
 fn api_error(status: StatusCode, message: &str) -> (StatusCode, Json<GenerateResponse>) {
@@ -432,5 +455,11 @@ mod tests {
             }
             .is_terminal()
         );
+        assert!(UiEvent::SilentCompletion.is_silent_completion());
+        assert!(!UiEvent::SilentCompletion.is_terminal());
+        assert!(!should_emit_missing_result_error(true, false, true));
+        assert!(!should_emit_missing_result_error(false, true, true));
+        assert!(should_emit_missing_result_error(false, true, false));
+        assert!(should_emit_missing_result_error(false, false, true));
     }
 }

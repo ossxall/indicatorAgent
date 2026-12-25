@@ -2522,6 +2522,7 @@ dependencies = [
  "anyhow",
  "axum",
  "futures-util",
+ "getrandom 0.3.4",
  "indicator_catalog_tool",
  "lancedb",
  "reqwest 0.13.5",

@@ -1,10 +1,12 @@
 use crate::{
     api::{self, ConversationMessage},
+    config::OpenCodeServerConfig,
     connectors::AiClient,
     session::SessionLogger,
     subagents::{
         babel_agent,
         interpreter::{self, InterpreterResult},
+        spec_builder::{self, SpecBuilderResult},
         spec_indicator::{self, SpecIndicatorResult},
     },
 };
@@ -18,16 +20,19 @@ pub(crate) enum RunOutcome {
     Blocked {
         questions: String,
     },
-    SpecificationCreated {
+    ImplementationCreated {
         path: PathBuf,
-        specification: String,
+        implementation_directory: PathBuf,
+        opencode_session_id: String,
+        generated_files: Vec<String>,
     },
 }
 
 /// Routes accepted indicator requests through calculation translation, when needed,
-/// and creates a session-scoped technical specification.
+/// and implements the resulting session-scoped technical specification.
 pub(crate) async fn run(
     llm: &AiClient,
+    opencode_server: &OpenCodeServerConfig,
     user_prompt: &str,
     conversation_context: &[ConversationMessage],
     is_ui_request: bool,
@@ -90,8 +95,32 @@ pub(crate) async fn run(
                         let path = session
                             .write_spec(&specification)
                             .context("could not save the indicator specification")?;
-                        api::report_ui_progress(is_ui_request, "Specification saved.");
-                        Ok(RunOutcome::SpecificationCreated { path, specification })
+                        let implementation_directory = session
+                            .prepare_indicator_dir()
+                            .context("could not prepare the indicator implementation directory")?;
+                        api::report_ui_progress(
+                            is_ui_request,
+                            "Specification saved. Starting implementation…",
+                        );
+                        let SpecBuilderResult {
+                            opencode_session_id,
+                            generated_files,
+                            ..
+                        } = spec_builder::build(
+                            opencode_server,
+                            session,
+                            &path,
+                            &implementation_directory,
+                            is_ui_request,
+                        )
+                        .await
+                        .context("specBuilder could not implement the specification")?;
+                        Ok(RunOutcome::ImplementationCreated {
+                            path,
+                            implementation_directory,
+                            opencode_session_id,
+                            generated_files,
+                        })
                     }
                 }
             }
@@ -118,12 +147,23 @@ pub(crate) async fn run(
             Some(questions.clone()),
             None,
         ),
-        Ok(RunOutcome::SpecificationCreated { path, .. }) => session.record(
+        Ok(RunOutcome::ImplementationCreated {
+            path,
+            implementation_directory,
+            opencode_session_id,
+            generated_files,
+        }) => session.record(
             "master",
             "completed",
             None,
             Some(started.elapsed()),
-            Some(format!("specification_path={}", path.display())),
+            Some(format!(
+                "specification_path={}, implementation_directory={}, opencode_session_id={}, generated_files={}",
+                path.display(),
+                implementation_directory.display(),
+                opencode_session_id,
+                generated_files.len()
+            )),
             None,
             None,
         ),

@@ -278,38 +278,28 @@ async function submitMessage(): Promise<void> {
     }
     if (!response.body) throw new Error('Agent response did not include a stream.')
 
-    let receivedTerminalEvent = false
     await readServerSentEvents(response.body, (event) => {
       switch (event.type) {
         case 'progress':
           streamStatus.value = event.message
           break
         case 'completed':
-          receivedTerminalEvent = true
           appendAssistantMessage(event.message, event.source)
           break
         case 'specification_created':
-          receivedTerminalEvent = true
           appendAssistantSpecification(event.message, event.path, event.specification)
           break
         case 'blocked':
-          receivedTerminalEvent = true
           appendAssistantMessage(`BLOCKED: ${event.message}`)
           break
         case 'rejected':
-          receivedTerminalEvent = true
           appendAssistantMessage(event.message)
           break
         case 'error':
-          receivedTerminalEvent = true
           appendAssistantMessage(event.message)
           break
       }
     })
-
-    if (!receivedTerminalEvent) {
-      throw new Error('Agent stream ended before returning a final result.')
-    }
   } catch (error) {
     if (!(error instanceof DOMException && error.name === 'AbortError')) {
       appendAssistantMessage(`Could not complete the request: ${errorMessage(error)}`)

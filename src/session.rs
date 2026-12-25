@@ -144,6 +144,10 @@ impl SessionLogger {
         self.write_spec_in(Path::new("sessions"), specification)
     }
 
+    pub(crate) fn prepare_indicator_dir(&self) -> std::io::Result<PathBuf> {
+        self.prepare_indicator_dir_in(Path::new("sessions"))
+    }
+
     fn write_spec_in(&self, sessions_root: &Path, specification: &str) -> std::io::Result<PathBuf> {
         fs::create_dir_all(sessions_root)?;
         let session_dir = sessions_root.join(self.id());
@@ -154,6 +158,19 @@ impl SessionLogger {
             return Err(error);
         }
         Ok(spec_path)
+    }
+
+    fn prepare_indicator_dir_in(&self, sessions_root: &Path) -> std::io::Result<PathBuf> {
+        let session_dir = sessions_root.join(self.id());
+        if !session_dir.is_dir() {
+            return Err(io::Error::new(
+                io::ErrorKind::NotFound,
+                "the session directory must exist before preparing its indicator directory",
+            ));
+        }
+        let indicator_dir = session_dir.join("indicator");
+        create_private_directory(&indicator_dir)?;
+        Ok(indicator_dir)
     }
 
     fn persist_to(&self, sessions_root: &Path) -> std::io::Result<PathBuf> {
@@ -413,6 +430,44 @@ mod tests {
         );
         assert!(session_dir.join("session.json").is_file());
         assert!(session_dir.join("timeline.html").is_file());
+    }
+
+    #[test]
+    fn prepares_private_indicator_directory_and_preserves_it_with_session_logs() {
+        let root = tempfile::tempdir().unwrap();
+        let session = SessionLogger::new();
+        let session_id = session.id();
+        session.write_spec_in(root.path(), "# RSI").unwrap();
+
+        let indicator_dir = session.prepare_indicator_dir_in(root.path()).unwrap();
+        assert_eq!(
+            indicator_dir,
+            root.path().join(&session_id).join("indicator")
+        );
+        fs::write(indicator_dir.join("index.ts"), "export const value = 1;\n").unwrap();
+
+        session.finish("succeeded");
+        session.persist_to(root.path()).unwrap();
+
+        assert_eq!(
+            fs::read_to_string(
+                root.path()
+                    .join(session_id)
+                    .join("indicator")
+                    .join("index.ts")
+            )
+            .unwrap(),
+            "export const value = 1;\n"
+        );
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(
+                fs::metadata(indicator_dir).unwrap().permissions().mode() & 0o077,
+                0
+            );
+        }
     }
 
     #[test]
