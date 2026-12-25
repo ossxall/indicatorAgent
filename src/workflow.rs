@@ -165,13 +165,12 @@ async fn run_pipeline(
         eprintln!(
             "[indicator-agent] Interpreter identified indicator source code; master dispatching to BabelAgent"
         );
-        let translations =
-            babel_agent::translate_twice(llm, user_prompt, &resolved_brief, session).await?;
+        let translation =
+            babel_agent::translate(llm, user_prompt, &resolved_brief, session).await?;
         resolved_brief.push_str(&format!(
-            "\n\nBabelAgent Python translations (supplemental context; preserve the indicator requirements above):\n\
-             \nTranslation 1:\n```python\n{}\n```\n\
-             \nTranslation 2:\n```python\n{}\n```",
-            translations.first, translations.second
+            "\n\nBabelAgent Python translation (supplemental context; preserve the indicator requirements above):\n\
+             \n```python\n{}\n```",
+            translation
         ));
     }
     eprintln!(

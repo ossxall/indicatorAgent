@@ -185,10 +185,8 @@ The `master` coordinates the `Interpreter`, `BabelAgent`, `specIndicator`,
 `memory_admin`, and `specBuilder` subagents under `src/subagents/`. `Interpreter`
 rejects requests that do not ask for an indicator or lack a minimum
 specification. If the latest request is indicator source code rather than a
-natural-language request, `BabelAgent` translates it into Python twice in
-sequential calls and provides both translations as context to `specIndicator`.
-If the second request fails, it reuses the first translation so a timeout in
-that supplemental request does not abort indicator generation.
+natural-language request, `BabelAgent` translates it into Python in one call
+and provides that translation as context to `specIndicator`.
 `specIndicator` converts the request into a structured
 contract that uses one or more `O`, `H`, `L`, `C`, `V`, or `T` series, defines the
 output and visual primitives using the `open-charts-generator` skill, and

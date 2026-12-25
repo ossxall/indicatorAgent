@@ -768,9 +768,8 @@ mod tests {
     }
 
     #[test]
-    fn babel_agent_translations_use_a_100k_output_budget() {
-        assert_eq!(max_output_budget("BabelAgent/translation-1"), 100_000);
-        assert_eq!(max_output_budget("BabelAgent/translation-2"), 100_000);
+    fn babel_agent_translation_uses_a_100k_output_budget() {
+        assert_eq!(max_output_budget("BabelAgent/translation"), 100_000);
     }
 
     #[test]
