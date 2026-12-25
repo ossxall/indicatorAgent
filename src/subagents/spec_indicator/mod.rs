@@ -5,7 +5,6 @@ mod workflow;
 pub(crate) use workflow::expand;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub(crate) struct IndicatorSpec {
     pub(crate) name: String,
     pub(crate) summary: String,
@@ -14,36 +13,10 @@ pub(crate) struct IndicatorSpec {
     pub(crate) parameters: Vec<ParameterSpec>,
     pub(crate) zod_schemas: ZodSchemas,
     pub(crate) typescript_types: TypeScriptTypes,
-    #[serde(default = "default_visualization")]
-    pub(crate) visualization: Vec<VisualPrimitiveSpec>,
     pub(crate) algorithm: Vec<String>,
     pub(crate) output: OutputSpec,
     pub(crate) edge_cases: Vec<String>,
     pub(crate) properties_to_test: Vec<TestProperty>,
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct VisualPrimitiveSpec {
-    pub(crate) chart_id: String,
-    pub(crate) chart_title: String,
-    pub(crate) series_id: String,
-    pub(crate) label: String,
-    pub(crate) primitive: String,
-    pub(crate) output: String,
-    pub(crate) purpose: String,
-}
-
-pub(crate) fn default_visualization() -> Vec<VisualPrimitiveSpec> {
-    vec![VisualPrimitiveSpec {
-        chart_id: "indicator".to_owned(),
-        chart_title: "Indicator".to_owned(),
-        series_id: "output".to_owned(),
-        label: "Output".to_owned(),
-        primitive: "line".to_owned(),
-        output: "output".to_owned(),
-        purpose: "Show the primary numeric output as a line".to_owned(),
-    }]
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -117,55 +90,6 @@ pub(crate) fn validate(spec: &IndicatorSpec) -> Result<()> {
         }
         if input.description.trim().is_empty() {
             bail!("each input must have a description");
-        }
-    }
-    let supported_primitives = [
-        "candles",
-        "bars",
-        "line",
-        "step",
-        "dots",
-        "area",
-        "histogram",
-        "band",
-        "profile",
-        "priceLine",
-        "timeLine",
-        "custom",
-    ];
-    if spec.visualization.is_empty() {
-        bail!("the visual contract must declare at least one chart primitive");
-    }
-    let mut visual_ids = std::collections::HashSet::new();
-    let mut chart_titles = std::collections::HashMap::new();
-    for visual in &spec.visualization {
-        if !supported_primitives.contains(&visual.primitive.as_str()) {
-            bail!("unsupported open-charts primitive: {}", visual.primitive);
-        }
-        if visual.chart_id.trim().is_empty()
-            || visual.chart_title.trim().is_empty()
-            || visual.series_id.trim().is_empty()
-            || visual.label.trim().is_empty()
-            || visual.output.trim().is_empty()
-            || visual.purpose.trim().is_empty()
-        {
-            bail!("each visual primitive must declare its chart, series, output, and purpose");
-        }
-        if !visual_ids.insert((visual.chart_id.as_str(), visual.series_id.as_str())) {
-            bail!(
-                "series {} is duplicated in chart {}",
-                visual.series_id,
-                visual.chart_id
-            );
-        }
-        if chart_titles
-            .insert(visual.chart_id.as_str(), visual.chart_title.as_str())
-            .is_some_and(|title| title != visual.chart_title)
-        {
-            bail!(
-                "chart {} has conflicting titles in the visual contract",
-                visual.chart_id
-            );
         }
     }
     if spec.output.output_type != "(number | null)[]"
@@ -319,7 +243,6 @@ mod tests {
                 options: "z.object({ period: z.number().finite().int().min(1).max(100).default(3) }).strict()".into(),
             },
             typescript_types: expected_typescript_types(),
-            visualization: default_visualization(),
             algorithm: vec!["Calculate the moving average".into()],
             output: OutputSpec {
                 name: "average".into(),
@@ -348,6 +271,30 @@ mod tests {
     #[test]
     fn accepts_supported_series_and_contract() {
         assert!(validate(&example_spec()).is_ok());
+    }
+
+    #[test]
+    fn indicator_spec_serializes_without_visual_fields() {
+        let value = serde_json::to_value(example_spec()).unwrap();
+        assert!(value.get("visualization").is_none());
+    }
+
+    #[test]
+    fn legacy_visual_fields_are_ignored_when_loading_indicator_specs() {
+        let mut value = serde_json::to_value(example_spec()).unwrap();
+        value.as_object_mut().unwrap().insert(
+            "visualization".to_owned(),
+            serde_json::json!([{"primitive": "line"}]),
+        );
+
+        let loaded: IndicatorSpec = serde_json::from_value(value).unwrap();
+        assert!(validate(&loaded).is_ok());
+        assert!(
+            serde_json::to_value(loaded)
+                .unwrap()
+                .get("visualization")
+                .is_none()
+        );
     }
 
     #[test]
@@ -398,30 +345,6 @@ mod tests {
         let mut spec = example_spec();
         spec.inputs[0].field = "AdjClose".into();
         assert!(validate(&spec).is_err());
-    }
-
-    #[test]
-    fn validates_visual_primitives_against_the_open_charts_generator_api() {
-        let mut spec = example_spec();
-        assert!(validate(&spec).is_ok());
-
-        spec.visualization[0].primitive = "volumeBars".into();
-        assert!(validate(&spec).is_err());
-
-        spec.visualization[0].primitive = "histogram".into();
-        let duplicate = spec.visualization[0].clone();
-        spec.visualization.push(duplicate);
-        assert!(validate(&spec).is_err());
-    }
-
-    #[test]
-    fn legacy_specs_receive_a_default_line_visualization() {
-        let mut serialized = serde_json::to_value(example_spec()).unwrap();
-        serialized.as_object_mut().unwrap().remove("visualization");
-
-        let spec: IndicatorSpec = serde_json::from_value(serialized).unwrap();
-        assert_eq!(spec.visualization[0].primitive, "line");
-        assert!(validate(&spec).is_ok());
     }
 
     #[test]

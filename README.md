@@ -182,21 +182,22 @@ cargo run
 ```
 
 The `master` coordinates the `Interpreter`, `BabelAgent`, `specIndicator`,
-`memory_admin`, and `specBuilder` subagents under `src/subagents/`. `Interpreter`
-rejects requests that do not ask for an indicator or lack a minimum
-specification. If the latest request is indicator source code rather than a
-natural-language request, `BabelAgent` translates it into Python in one call
-and provides that translation as context to `specIndicator`.
-`specIndicator` converts the request into a structured
-contract that uses one or more `O`, `H`, `L`, `C`, `V`, or `T` series, defines the
-output and visual primitives using the `open-charts-generator` skill, and
-includes Zod schemas, inferred TypeScript types, and exactly three
-`fc.property(...)` properties with explicit code. `specBuilder` verifies the
-visual contract, copies the properties into the test, adds deterministic checks,
-compiles with TypeScript strict mode, and runs the tests in an isolated
-environment. It then generates a visual `run(...)` layer, combines it with the
-validated calculation module, and validates the complete contract with
-`compiler/`. If validation fails, it repairs the visual code and retries.
+`specVisual`, `memory_admin`, and `specBuilder` subagents under `src/subagents/`.
+`Interpreter` rejects requests that do not ask for an indicator or lack a
+minimum specification. If the latest request is indicator source code rather
+than a natural-language request, `BabelAgent` translates it into Python in one
+call and provides that translation as context to `specIndicator`.
+`specIndicator` creates only the calculation contract: supported `O`, `H`, `L`,
+`C`, `V`, or `T` inputs, output and algorithm definitions, Zod schemas, inferred
+TypeScript types, and exactly three `fc.property(...)` properties with explicit
+code. Master passes that contract and the resolved request to `specVisual`, which
+uses the `open-charts-generator` skill to produce a separate visual
+specification. `specBuilder` receives both specifications, generates and tests
+the calculation module, then generates a visual `run(...)` layer from the visual
+specification. It combines both layers and validates the complete contract with
+`compiler/`. If validation fails, it repairs the code and retries.
+The calculation tests run in an isolated environment with TypeScript strict
+mode and deterministic checks.
 Each indicator must also pass a test with 5,000 deterministic OHLCV bars. The
 specification/code can be repaired for up to five attempts.
 

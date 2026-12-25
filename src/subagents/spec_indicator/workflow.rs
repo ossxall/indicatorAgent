@@ -4,11 +4,6 @@ use anyhow::{Context, Result};
 use std::time::Instant;
 
 const MAX_GENERATION_ATTEMPTS: usize = 2;
-const OPEN_CHARTS_SKILL: &str =
-    include_str!("../../../open-charts/.agents/skills/open-charts-generator/SKILL.md");
-const OPEN_CHARTS_PRIMITIVES: &str = include_str!(
-    "../../../open-charts/.agents/skills/open-charts-generator/references/primitives.md"
-);
 
 const SYSTEM_PROMPT: &str = r#"
 You are specIndicator. Convert the accepted specification into an executable,
@@ -27,9 +22,6 @@ precise contract for a TypeScript indicator. Return valid JSON only:
     "options":"z.input<typeof IndicatorOptionsSchema>",
     "output":"(number | null)[]"
   },
-  "visualization":[
-    {"chart_id":"momentum","chart_title":"Momentum","series_id":"momentum-line","label":"Momentum","primitive":"line","output":"momentum","purpose":"Show the calculated momentum output"}
-  ],
   "algorithm":["ordered, unambiguous implementation steps"],
   "output":{"name":"...","type":"(number | null)[]","alignment":"same_length_as_first_input","warmup":"null values until enough samples exist"},
   "edge_cases":["..."],
@@ -45,27 +37,14 @@ Rules:
   unrelated behavior or parameters.
   If an essential detail is unspecified, use the most direct conventional
   interpretation and briefly state the assumption.
-- Separate calculation from presentation: use `plot` to identify the relevant
-  output series, but ignore plot styling, fills, shapes, bar colors, and labels.
-  If several plots exist, use the plot explicitly identified by the request; if
-  none is identified, use the first calculation plot only as a scalar fallback
-  and state that assumption. This contract supports one numeric output series:
-  identify other calculated plots that are essential to the requested
-  indicator, and explicitly state in both the summary and algorithm that they
-  are omitted rather than claiming a complete translation. Plot visibility
-  inputs such as booleans that only show/hide lines are visual settings, not
-  numeric calculation parameters. Do not silently claim an exact translation
-  for semantics this contract cannot represent, such as a required secondary
-  symbol/timeframe from `request.security` or strategy orders.
+- This contract supports one numeric output series. If the request requires
+  multiple essential calculated outputs, state which outputs are omitted in the
+  summary and algorithm rather than claiming a complete translation. Do not
+  include rendering, styling, or chart declarations in this calculation
+  specification. Do not silently claim an exact translation for semantics this
+  contract cannot represent, such as a required secondary symbol/timeframe from
+  `request.security` or strategy orders.
 - Use only the indicator requirements from the resolved brief for this contract.
-- Declare the visual primitives required to present the indicator in
-  `visualization`. Use only public `ChartBuilder` primitives documented in the
-  supplied `open-charts-generator` skill/reference. Choose primitives based on
-  data domain and intended comparison, give charts and series stable unique IDs,
-  align output names to the calculation contract, and do not invent methods or
-  option fields. Keep visual intent separate from formulas. Do not invent
-  outputs that the calculation contract cannot represent; if the request needs
-  multiple essential outputs, state which outputs are omitted in the summary.
 - Use only the necessary inputs from O, H, L, C, V, T, without duplicates. All
   are readonly series of equal length; identify the primary series.
 - Include only requested or essential parameters. Each must have type `integer`
@@ -172,7 +151,6 @@ async fn expand_inner(
         "Latest user message (supplemental context):\n{latest_user_message}\n\n\
          Complete resolved user requirements from Interpreter (authoritative):\n{resolved_brief}"
     );
-    let system_prompt = prompt_with_open_charts_skill(SYSTEM_PROMPT);
     let mut previous_error = None;
     for attempt in 1..=MAX_GENERATION_ATTEMPTS {
         let phase = if attempt == 1 {
@@ -191,7 +169,7 @@ async fn expand_inner(
                 previous_error.as_deref().unwrap_or("invalid output")
             )
         };
-        let response = match llm.complete(phase, &system_prompt, &request, session).await {
+        let response = match llm.complete(phase, SYSTEM_PROMPT, &request, session).await {
             Ok(response) => response,
             Err(error) if attempt < MAX_GENERATION_ATTEMPTS => {
                 eprintln!(
@@ -237,21 +215,15 @@ async fn expand_inner(
 }
 
 fn parse_response(response: &str) -> Result<IndicatorSpec> {
-    let spec: IndicatorSpec = serde_json::from_str(strip_fence(response))
+    let value: serde_json::Value = serde_json::from_str(strip_fence(response))
+        .context("specIndicator did not return a valid JSON specification")?;
+    if value.get("visualization").is_some() {
+        anyhow::bail!("specIndicator must not include visual fields");
+    }
+    let spec: IndicatorSpec = serde_json::from_value(value)
         .context("specIndicator did not return a valid JSON specification")?;
     validate(&spec).context("specIndicator returned an invalid specification")?;
     Ok(spec)
-}
-
-fn prompt_with_open_charts_skill(base: &str) -> String {
-    format!(
-        "{base}\n\n\
-         Required skill: open-charts-generator\n\
-         Apply this skill and its public primitive reference when declaring the \
-         indicator's visual contract.\n\n\
-         --- open-charts-generator/SKILL.md ---\n{OPEN_CHARTS_SKILL}\n\
-         --- open-charts-generator/references/primitives.md ---\n{OPEN_CHARTS_PRIMITIVES}"
-    )
 }
 
 fn strip_fence(text: &str) -> &str {
@@ -279,10 +251,8 @@ mod tests {
         assert!(SYSTEM_PROMPT.contains("will insert and execute it literally"));
         assert!(SYSTEM_PROMPT.contains("zod_schemas"));
         assert!(SYSTEM_PROMPT.contains("typescript_types"));
-        assert!(SYSTEM_PROMPT.contains("visualization"));
-        let skill_prompt = prompt_with_open_charts_skill(SYSTEM_PROMPT);
-        assert!(skill_prompt.contains("open-charts-generator/SKILL.md"));
-        assert!(skill_prompt.contains("ChartBuilder"));
+        assert!(!SYSTEM_PROMPT.contains("visualization"));
+        assert!(!SYSTEM_PROMPT.contains("open-charts"));
         assert!(SYSTEM_PROMPT.contains("check the module using strict"));
         assert!(SYSTEM_PROMPT.contains("exactly three objects"));
         assert!(SYSTEM_PROMPT.contains("return null for that sample"));
@@ -295,5 +265,41 @@ mod tests {
             format!("{error:#}").contains("valid JSON specification"),
             "{error:#}"
         );
+    }
+
+    #[test]
+    fn rejects_visual_fields_in_calculation_specification() {
+        let response = serde_json::to_string(&serde_json::json!({
+            "name": "SimpleAverage",
+            "summary": "Average close",
+            "inputs": [{"field": "C", "description": "Close"}],
+            "parameters": [],
+            "zod_schemas": {
+                "input": "z.object({ C: z.array(z.number().finite()).readonly() }).strict()",
+                "options": "z.object({}).strict()"
+            },
+            "typescript_types": {
+                "input": "z.input<typeof IndicatorInputSchema>",
+                "options": "z.input<typeof IndicatorOptionsSchema>",
+                "output": "(number | null)[]"
+            },
+            "visualization": [],
+            "algorithm": ["Calculate average"],
+            "output": {
+                "name": "average",
+                "type": "(number | null)[]",
+                "alignment": "same_length_as_first_input",
+                "warmup": "null until ready"
+            },
+            "edge_cases": ["empty input"],
+            "properties_to_test": [
+                {"description": "length", "code": "fc.property(fc.constant(true), () => true)"},
+                {"description": "finite", "code": "fc.property(fc.constant(true), () => true)"},
+                {"description": "invariant", "code": "fc.property(fc.constant(true), () => true)"}
+            ]
+        }))
+        .unwrap();
+        let error = parse_response(&response).unwrap_err();
+        assert!(format!("{error:#}").contains("must not include visual fields"));
     }
 }

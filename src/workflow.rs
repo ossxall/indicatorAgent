@@ -8,6 +8,7 @@ use crate::{
         memory_admin::MemoryAdmin,
         spec_builder::{self, BuildResult},
         spec_indicator::{self, IndicatorSpec},
+        spec_visual::{self, VisualSpec},
     },
 };
 use anyhow::Result;
@@ -29,6 +30,7 @@ pub(crate) enum RunOutcome {
 /// Context assembled between spec expansion and implementation generation.
 struct BuildContext {
     spec: IndicatorSpec,
+    visual_spec: VisualSpec,
     knowledge_context: Option<String>,
     implementation_context: Option<String>,
     reusable_source: Option<String>,
@@ -36,8 +38,9 @@ struct BuildContext {
 }
 
 /// Runs the indicator workflow:
-/// Interpreter -> optional BabelAgent -> specIndicator -> memory -> specBuilder
-/// -> save.
+/// Interpreter -> optional BabelAgent -> specIndicator -> specVisual -> memory
+/// -> specBuilder -> save.
+#[allow(clippy::too_many_arguments)]
 pub(crate) async fn run(
     llm: &AiClient,
     user_prompt: &str,
@@ -116,6 +119,7 @@ pub(crate) async fn run(
     result
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn run_pipeline(
     llm: &AiClient,
     user_prompt: &str,
@@ -182,8 +186,8 @@ async fn run_pipeline(
         "Preparing the indicator specification…",
     );
 
-    // 2. Expand the accepted request into the validated calculation contract
-    //    and prepare optional memory context for the implementation stage.
+    // 2. Generate the calculation and visual contracts independently, then
+    //    prepare optional memory context for the implementation stage.
     let context = prepare_build_context(
         llm,
         user_prompt,
@@ -222,15 +226,21 @@ async fn prepare_build_context(
 ) -> Result<BuildContext> {
     let mut spec = spec_indicator::expand(llm, user_prompt, resolved_brief, session).await?;
     eprintln!(
-        "[indicator-agent] specIndicator produced {} ({} inputs, {} parameters, {} visual primitives, {} algorithm steps, {} edge cases, {} test properties)",
+        "[indicator-agent] specIndicator produced {} ({} inputs, {} parameters, {} algorithm steps, {} edge cases, {} test properties)",
         spec.name,
         spec.inputs.len(),
         spec.parameters.len(),
-        spec.visualization.len(),
         spec.algorithm.len(),
         spec.edge_cases.len(),
         spec.properties_to_test.len(),
     );
+    api::report_ui_progress(
+        output_dir_is_indicator_directory,
+        "Preparing the visual specification…",
+    );
+    eprintln!("[indicator-agent] master dispatching to specVisual");
+    let visual_spec =
+        spec_visual::generate(llm, user_prompt, resolved_brief, &spec, session).await?;
 
     let mut reusable_source = None;
     let mut reusable_tests = None;
@@ -283,6 +293,23 @@ async fn prepare_build_context(
             path.display()
         );
     }
+    let saved_visual_spec = if output_dir_is_indicator_directory {
+        spec_builder::save_expanded_visual_spec_directly_if_enabled(
+            output_dir,
+            &visual_spec,
+            debug_save_spec,
+        )?
+    } else {
+        spec_builder::save_expanded_visual_spec_if_enabled(
+            output_dir,
+            &spec.name,
+            &visual_spec,
+            debug_save_spec,
+        )?
+    };
+    if let Some(path) = saved_visual_spec {
+        eprintln!("specVisual debug specification saved: {}", path.display());
+    }
 
     // 2b. Retrieve curated code examples. Memory is optional and failures do
     //     not prevent the workflow from proceeding.
@@ -319,6 +346,7 @@ async fn prepare_build_context(
 
     Ok(BuildContext {
         spec,
+        visual_spec,
         knowledge_context,
         implementation_context,
         reusable_source,
@@ -336,7 +364,7 @@ async fn build_validate_and_save(
     session: &SessionLogger,
     started: Instant,
 ) -> Result<RunOutcome> {
-    eprintln!("[indicator-agent] master dispatching to specBuilder");
+    eprintln!("[indicator-agent] master dispatching indicator and visual specs to specBuilder");
     api::report_ui_progress(
         output_dir_is_indicator_directory,
         "Generating and validating the indicator…",
@@ -349,6 +377,7 @@ async fn build_validate_and_save(
     match spec_builder::build_and_test(
         llm,
         &context.spec,
+        &context.visual_spec,
         context.knowledge_context.as_deref(),
         context.implementation_context.as_deref(),
         reusable_artifacts,

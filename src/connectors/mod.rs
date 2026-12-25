@@ -16,11 +16,14 @@ use std::{
 const MAX_RESPONSE_BYTES: usize = 1_048_576;
 const DEFAULT_MAX_OUTPUT_TOKENS: u32 = 8_192;
 const SPEC_INDICATOR_MAX_OUTPUT_TOKENS: u32 = 100_000;
+const SPEC_VISUAL_MAX_OUTPUT_TOKENS: u32 = 16_384;
 const BABEL_AGENT_MAX_OUTPUT_TOKENS: u32 = 100_000;
 const DEFAULT_REASONING_MAX_TOKENS: u32 = 4_096;
 const RETRY_REASONING_MAX_TOKENS: u32 = 1_024;
 const SPEC_INDICATOR_REASONING_MAX_TOKENS: u32 = 8_192;
 const SPEC_INDICATOR_RETRY_REASONING_MAX_TOKENS: u32 = 4_096;
+const SPEC_VISUAL_REASONING_MAX_TOKENS: u32 = 4_096;
+const SPEC_VISUAL_RETRY_REASONING_MAX_TOKENS: u32 = 2_048;
 const CODE_REASONING_MAX_TOKENS: u32 = 3_072;
 const CODE_RETRY_REASONING_MAX_TOKENS: u32 = 1_024;
 const SPEC_REPAIR_REASONING_MAX_TOKENS: u32 = 2_048;
@@ -492,25 +495,20 @@ fn describe_usage(response: &Value) -> String {
 }
 
 fn reasoning_budget(phase: &str) -> u32 {
-    if phase.starts_with("specBuilder/tests/repair") {
+    if phase.starts_with("specVisual") {
+        if phase.ends_with("/retry") {
+            SPEC_VISUAL_RETRY_REASONING_MAX_TOKENS
+        } else {
+            SPEC_VISUAL_REASONING_MAX_TOKENS
+        }
+    } else if phase.starts_with("specBuilder/tests/repair") {
         if phase.ends_with("/retry") {
             TEST_REPAIR_RETRY_REASONING_MAX_TOKENS
         } else {
             TEST_REPAIR_REASONING_MAX_TOKENS
         }
-    } else if phase.starts_with("specBuilder/visual-contract") {
-        if phase.ends_with("/retry") {
-            SPEC_REPAIR_RETRY_REASONING_MAX_TOKENS
-        } else {
-            SPEC_REPAIR_REASONING_MAX_TOKENS
-        }
-    } else if phase.starts_with("specBuilder/visual-code") {
-        if phase.ends_with("/retry") {
-            CODE_RETRY_REASONING_MAX_TOKENS
-        } else {
-            CODE_REASONING_MAX_TOKENS
-        }
-    } else if phase.starts_with("specBuilder/code") {
+    } else if phase.starts_with("specBuilder/visual-code") || phase.starts_with("specBuilder/code")
+    {
         if phase.ends_with("/retry") {
             CODE_RETRY_REASONING_MAX_TOKENS
         } else {
@@ -538,6 +536,8 @@ fn reasoning_budget(phase: &str) -> u32 {
 fn max_output_budget(phase: &str) -> u32 {
     if phase.starts_with("specIndicator") {
         SPEC_INDICATOR_MAX_OUTPUT_TOKENS
+    } else if phase.starts_with("specVisual") {
+        SPEC_VISUAL_MAX_OUTPUT_TOKENS
     } else if phase.starts_with("BabelAgent") {
         BABEL_AGENT_MAX_OUTPUT_TOKENS
     } else {
@@ -734,16 +734,10 @@ mod tests {
 
     #[test]
     fn generation_phases_use_their_reasoning_budgets() {
+        assert_eq!(reasoning_budget("specVisual"), 4_096);
+        assert_eq!(reasoning_budget("specVisual/retry"), 2_048);
         assert_eq!(reasoning_budget("specBuilder/tests/repair"), 1_024);
         assert_eq!(reasoning_budget("specBuilder/tests/repair/retry"), 512);
-        assert_eq!(
-            reasoning_budget("specBuilder/visual-contract"),
-            SPEC_REPAIR_REASONING_MAX_TOKENS
-        );
-        assert_eq!(
-            reasoning_budget("specBuilder/visual-contract/retry"),
-            SPEC_REPAIR_RETRY_REASONING_MAX_TOKENS
-        );
         assert_eq!(
             reasoning_budget("specBuilder/visual-code"),
             CODE_REASONING_MAX_TOKENS
@@ -764,6 +758,8 @@ mod tests {
     fn specification_generation_uses_a_100k_output_budget() {
         assert_eq!(max_output_budget("specIndicator"), 100_000);
         assert_eq!(max_output_budget("specIndicator/retry"), 100_000);
+        assert_eq!(max_output_budget("specVisual"), 16_384);
+        assert_eq!(max_output_budget("specVisual/retry"), 16_384);
         assert_eq!(max_output_budget("specBuilder/code"), 8_192);
     }
 
