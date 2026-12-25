@@ -105,11 +105,13 @@ async fn generate_inner(
     indicator: &IndicatorSpec,
     session: &SessionLogger,
 ) -> Result<VisualSpec> {
-    let system_prompt = prompt_with_open_charts_skill();
+    let system_prompt = prompt_with_open_charts_skill()?;
     let original_request = format!(
         "Latest user message (visual intent context):\n{latest_user_message}\n\n\
          Complete resolved user requirements:\n{resolved_brief}\n\n\
+         Indicator calculation specification JSON Schema:\n{}\n\n\
          Validated indicator calculation specification:\n{}",
+        spec_indicator::json_schema()?,
         spec_indicator::to_prompt_json(indicator)?,
     );
     let mut previous_error = None;
@@ -156,15 +158,17 @@ fn parse_response(response: &str, indicator: &IndicatorSpec) -> Result<VisualSpe
     Ok(spec)
 }
 
-fn prompt_with_open_charts_skill() -> String {
-    format!(
+fn prompt_with_open_charts_skill() -> Result<String> {
+    Ok(format!(
         "{SYSTEM_PROMPT}\n\n\
+         Required visual specification JSON Schema:\n{}\n\n\
          Required skill: open-charts-generator\n\
          Use this skill and public primitive reference as the authority for the \
          visual specification. Do not invent methods, fields, or behavior.\n\n\
          --- open-charts-generator/SKILL.md ---\n{OPEN_CHARTS_SKILL}\n\
-         --- open-charts-generator/references/primitives.md ---\n{OPEN_CHARTS_PRIMITIVES}"
-    )
+         --- open-charts-generator/references/primitives.md ---\n{OPEN_CHARTS_PRIMITIVES}",
+        super::json_schema()?,
+    ))
 }
 
 fn strip_fence(text: &str) -> &str {
@@ -214,9 +218,11 @@ mod tests {
 
     #[test]
     fn prompt_includes_open_charts_skill_and_keeps_visual_spec_separate() {
-        let prompt = prompt_with_open_charts_skill();
+        let prompt = prompt_with_open_charts_skill().unwrap();
         assert!(prompt.contains("open-charts-generator/SKILL.md"));
         assert!(prompt.contains("ChartBuilder"));
+        assert!(prompt.contains("Required visual specification JSON Schema"));
+        assert!(prompt.contains(r#""visualization""#));
         assert!(SYSTEM_PROMPT.contains("exactly match the `output.name`"));
     }
 

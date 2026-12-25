@@ -5,7 +5,7 @@ use crate::{
     subagents::{
         babel_agent,
         interpreter::{self, InterpreterResult},
-        memory_admin::MemoryAdmin,
+        memory_admin::{KnowledgeFragment, MemoryAdmin},
         spec_builder::{self, BuildResult},
         spec_indicator::{self, IndicatorSpec},
         spec_visual::{self, VisualSpec},
@@ -31,7 +31,7 @@ pub(crate) enum RunOutcome {
 struct BuildContext {
     spec: IndicatorSpec,
     visual_spec: VisualSpec,
-    knowledge_context: Option<String>,
+    knowledge_context: Option<Vec<KnowledgeFragment>>,
     implementation_context: Option<String>,
     reusable_source: Option<String>,
     reusable_tests: Option<String>,
@@ -330,7 +330,7 @@ async fn prepare_build_context(
                 if fragments.is_empty() {
                     None
                 } else {
-                    Some(serde_json::to_string(&fragments)?)
+                    Some(fragments)
                 }
             }
             Err(error) => {

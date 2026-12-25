@@ -1,4 +1,4 @@
-use super::{IndicatorSpec, validate};
+use super::{IndicatorSpec, json_schema, validate};
 use crate::{connectors::AiClient, session::SessionLogger};
 use anyhow::{Context, Result};
 use std::time::Instant;
@@ -151,6 +151,7 @@ async fn expand_inner(
         "Latest user message (supplemental context):\n{latest_user_message}\n\n\
          Complete resolved user requirements from Interpreter (authoritative):\n{resolved_brief}"
     );
+    let system_prompt = prompt_with_schema()?;
     let mut previous_error = None;
     for attempt in 1..=MAX_GENERATION_ATTEMPTS {
         let phase = if attempt == 1 {
@@ -169,7 +170,7 @@ async fn expand_inner(
                 previous_error.as_deref().unwrap_or("invalid output")
             )
         };
-        let response = match llm.complete(phase, SYSTEM_PROMPT, &request, session).await {
+        let response = match llm.complete(phase, &system_prompt, &request, session).await {
             Ok(response) => response,
             Err(error) if attempt < MAX_GENERATION_ATTEMPTS => {
                 eprintln!(
@@ -214,6 +215,14 @@ async fn expand_inner(
     unreachable!("generation loop always returns or propagates an error")
 }
 
+fn prompt_with_schema() -> Result<String> {
+    Ok(format!(
+        "{SYSTEM_PROMPT}\n\n\
+         Required calculation specification JSON Schema:\n{}",
+        json_schema()?
+    ))
+}
+
 fn parse_response(response: &str) -> Result<IndicatorSpec> {
     let value: serde_json::Value = serde_json::from_str(strip_fence(response))
         .context("specIndicator did not return a valid JSON specification")?;
@@ -256,6 +265,14 @@ mod tests {
         assert!(SYSTEM_PROMPT.contains("check the module using strict"));
         assert!(SYSTEM_PROMPT.contains("exactly three objects"));
         assert!(SYSTEM_PROMPT.contains("return null for that sample"));
+    }
+
+    #[test]
+    fn prompt_includes_the_serde_derived_calculation_schema() {
+        let prompt = prompt_with_schema().unwrap();
+        assert!(prompt.contains("Required calculation specification JSON Schema"));
+        assert!(prompt.contains(r#""properties_to_test""#));
+        assert!(prompt.contains(r#""additionalProperties": false"#));
     }
 
     #[test]

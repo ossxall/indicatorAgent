@@ -1,10 +1,12 @@
 use anyhow::{Context, Result, bail};
+use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 mod workflow;
 pub(crate) use workflow::expand;
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
+#[schemars(deny_unknown_fields)]
 pub(crate) struct IndicatorSpec {
     pub(crate) name: String,
     pub(crate) summary: String,
@@ -19,21 +21,21 @@ pub(crate) struct IndicatorSpec {
     pub(crate) properties_to_test: Vec<TestProperty>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct TestProperty {
     pub(crate) description: String,
     pub(crate) code: String,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct ZodSchemas {
     pub(crate) input: String,
     pub(crate) options: String,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct TypeScriptTypes {
     pub(crate) input: String,
@@ -41,14 +43,14 @@ pub(crate) struct TypeScriptTypes {
     pub(crate) output: String,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct InputSpec {
     pub(crate) field: String,
     pub(crate) description: String,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct ParameterSpec {
     pub(crate) name: String,
@@ -60,7 +62,7 @@ pub(crate) struct ParameterSpec {
     pub(crate) maximum: f64,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct OutputSpec {
     pub(crate) name: String,
@@ -204,6 +206,11 @@ fn compact_code(code: &str) -> String {
 
 pub(crate) fn to_prompt_json(spec: &IndicatorSpec) -> Result<String> {
     serde_json::to_string_pretty(spec).context("could not serialize the specification")
+}
+
+pub(crate) fn json_schema() -> Result<String> {
+    crate::subagents::schema::json_schema::<IndicatorSpec>()
+        .context("could not generate the indicator specification JSON Schema")
 }
 
 fn is_pascal_identifier(value: &str) -> bool {

@@ -1,16 +1,17 @@
 use anyhow::{Context, Result, bail};
+use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 mod workflow;
 pub(crate) use workflow::generate;
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct VisualSpec {
     pub(crate) visualization: Vec<VisualPrimitiveSpec>,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct VisualPrimitiveSpec {
     pub(crate) chart_id: String,
@@ -89,6 +90,11 @@ pub(crate) fn validate(
 
 pub(crate) fn to_prompt_json(spec: &VisualSpec) -> Result<String> {
     serde_json::to_string_pretty(spec).context("could not serialize the visual specification")
+}
+
+pub(crate) fn json_schema() -> Result<String> {
+    crate::subagents::schema::json_schema::<VisualSpec>()
+        .context("could not generate the visual specification JSON Schema")
 }
 
 #[cfg(test)]

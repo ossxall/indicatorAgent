@@ -19,7 +19,8 @@ use lancedb::{
     query::{ExecutableQuery, QueryBase, Select},
     table::Table,
 };
-use serde::Serialize;
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
@@ -74,7 +75,8 @@ struct StoredChunk {
     chunk_index: u32,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct KnowledgeFragment {
     pub(crate) source_path: String,
     pub(crate) content: String,
