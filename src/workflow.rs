@@ -8,7 +8,6 @@ use crate::{
         memory_admin::{KnowledgeFragment, MemoryAdmin},
         spec_builder::{self, BuildResult},
         spec_indicator::{self, IndicatorSpec},
-        spec_visual::{self, VisualSpec},
     },
 };
 use anyhow::Result;
@@ -30,7 +29,6 @@ pub(crate) enum RunOutcome {
 /// Context assembled between spec expansion and implementation generation.
 struct BuildContext {
     spec: IndicatorSpec,
-    visual_spec: VisualSpec,
     knowledge_context: Option<Vec<KnowledgeFragment>>,
     implementation_context: Option<String>,
     reusable_source: Option<String>,
@@ -38,8 +36,8 @@ struct BuildContext {
 }
 
 /// Runs the indicator workflow:
-/// Interpreter -> optional BabelAgent -> specIndicator -> specVisual -> memory
-/// -> specBuilder -> save.
+/// Interpreter -> optional BabelAgent -> specIndicator -> memory -> specBuilder
+/// -> save.
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn run(
     llm: &AiClient,
@@ -186,8 +184,7 @@ async fn run_pipeline(
         "Preparing the indicator specification…",
     );
 
-    // 2. Generate the calculation and visual contracts independently, then
-    //    prepare optional memory context for the implementation stage.
+    // 2. Generate the calculation contract and prepare optional memory context.
     let context = prepare_build_context(
         llm,
         user_prompt,
@@ -206,6 +203,8 @@ async fn run_pipeline(
         output_dir,
         output_dir_is_indicator_directory,
         context,
+        user_prompt,
+        &resolved_brief,
         memory_admin,
         session,
         started,
@@ -234,14 +233,6 @@ async fn prepare_build_context(
         spec.edge_cases.len(),
         spec.properties_to_test.len(),
     );
-    api::report_ui_progress(
-        output_dir_is_indicator_directory,
-        "Preparing the visual specification…",
-    );
-    eprintln!("[indicator-agent] master dispatching to specVisual");
-    let visual_spec =
-        spec_visual::generate(llm, user_prompt, resolved_brief, &spec, session).await?;
-
     let mut reusable_source = None;
     let mut reusable_tests = None;
     let mut implementation_context = None;
@@ -293,24 +284,6 @@ async fn prepare_build_context(
             path.display()
         );
     }
-    let saved_visual_spec = if output_dir_is_indicator_directory {
-        spec_builder::save_expanded_visual_spec_directly_if_enabled(
-            output_dir,
-            &visual_spec,
-            debug_save_spec,
-        )?
-    } else {
-        spec_builder::save_expanded_visual_spec_if_enabled(
-            output_dir,
-            &spec.name,
-            &visual_spec,
-            debug_save_spec,
-        )?
-    };
-    if let Some(path) = saved_visual_spec {
-        eprintln!("specVisual debug specification saved: {}", path.display());
-    }
-
     // 2b. Retrieve curated code examples. Memory is optional and failures do
     //     not prevent the workflow from proceeding.
     let knowledge_context = if let Some(memory_admin) = memory_admin {
@@ -346,7 +319,6 @@ async fn prepare_build_context(
 
     Ok(BuildContext {
         spec,
-        visual_spec,
         knowledge_context,
         implementation_context,
         reusable_source,
@@ -360,11 +332,15 @@ async fn build_validate_and_save(
     output_dir: &Path,
     output_dir_is_indicator_directory: bool,
     context: BuildContext,
+    latest_user_message: &str,
+    resolved_brief: &str,
     memory_admin: Option<&MemoryAdmin>,
     session: &SessionLogger,
     started: Instant,
 ) -> Result<RunOutcome> {
-    eprintln!("[indicator-agent] master dispatching indicator and visual specs to specBuilder");
+    eprintln!(
+        "[indicator-agent] master dispatching calculation contract and chart intent to specBuilder"
+    );
     api::report_ui_progress(
         output_dir_is_indicator_directory,
         "Generating and validating the indicator…",
@@ -376,8 +352,9 @@ async fn build_validate_and_save(
 
     match spec_builder::build_and_test(
         llm,
+        latest_user_message,
+        resolved_brief,
         &context.spec,
-        &context.visual_spec,
         context.knowledge_context.as_deref(),
         context.implementation_context.as_deref(),
         reusable_artifacts,

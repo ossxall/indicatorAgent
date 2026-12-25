@@ -182,7 +182,7 @@ cargo run
 ```
 
 The `master` coordinates the `Interpreter`, `BabelAgent`, `specIndicator`,
-`specVisual`, `memory_admin`, and `specBuilder` subagents under `src/subagents/`.
+`memory_admin`, and `specBuilder` subagents under `src/subagents/`.
 `Interpreter` rejects requests that do not ask for an indicator or lack a
 minimum specification. If the latest request is indicator source code rather
 than a natural-language request, `BabelAgent` translates it into Python in one
@@ -190,12 +190,12 @@ call and provides that translation as context to `specIndicator`.
 `specIndicator` creates only the calculation contract: supported `O`, `H`, `L`,
 `C`, `V`, or `T` inputs, output and algorithm definitions, Zod schemas, inferred
 TypeScript types, and exactly three `fc.property(...)` properties with explicit
-code. Master passes that contract and the resolved request to `specVisual`, which
-uses the `open-charts-generator` skill to produce a separate visual
-specification. `specBuilder` receives both specifications, generates and tests
-the calculation module, then generates a visual `run(...)` layer from the visual
-specification. It combines both layers and validates the complete contract with
-`compiler/`. If validation fails, it repairs the code and retries.
+code. `specBuilder` receives that contract and the resolved request, generates
+and tests the calculation module, then uses the
+`open-charts/.agents/skills/open-charts-generator` skill to generate a visual
+`run(...)` layer guided by the user's chart intent. It combines both layers and
+validates the complete contract with `compiler/`. If validation fails, it
+repairs the code and retries.
 The calculation tests run in an isolated environment with TypeScript strict
 mode and deterministic checks.
 Each indicator must also pass a test with 5,000 deterministic OHLCV bars. The
