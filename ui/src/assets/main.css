@@ -2,5 +2,5 @@
 @import "@nuxt/ui";
 
 :root {
-  --panel-header-height: 48px;
+  --panel-header-height: 40px;
 }

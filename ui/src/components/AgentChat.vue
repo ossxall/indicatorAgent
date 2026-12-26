@@ -101,6 +101,7 @@ const messageActions = computed(() => [
   {
     label: copied.value ? 'Copied to clipboard' : 'Copy to clipboard',
     icon: copied.value ? 'i-lucide-copy-check' : 'i-lucide-copy',
+    size: 'xs',
     onClick: (_event: MouseEvent, message: AgentMessage) => {
       void copy(getMessageContent(message))
     },
@@ -586,6 +587,7 @@ function errorMessage(error: unknown): string {
                 v-for="chat in sortedChats"
                 :key="chat.id"
                 class="chat-history-item"
+                size="xs"
                 color="neutral"
                 variant="ghost"
                 block
