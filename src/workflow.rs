@@ -1,11 +1,12 @@
 use crate::{
     api::{self, ConversationMessage},
-    config::OpenCodeServerConfig,
+    config::{MemoryConfig, OpenCodeServerConfig},
     connectors::AiClient,
     session::SessionLogger,
     subagents::{
         babel_agent,
         contract_builder::{self, ContractBuilderResult},
+        implementation_memory::ImplementationMemory,
         interpreter::{self, InterpreterResult},
         spec_builder,
         spec_indicator::{self, SpecIndicatorResult},
@@ -35,6 +36,7 @@ pub(crate) enum RunOutcome {
 /// generation and compiler validation.
 pub(crate) async fn run(
     llm: &AiClient,
+    memory_config: &MemoryConfig,
     opencode_server: &OpenCodeServerConfig,
     user_prompt: &str,
     conversation_context: &[ConversationMessage],
@@ -101,15 +103,47 @@ pub(crate) async fn run(
                         let implementation_directory = session
                             .prepare_indicator_dir()
                             .context("could not prepare the indicator implementation directory")?;
+
+                        let implementation_memory =
+                            open_implementation_memory(memory_config, session).await;
+                        let memory_reference = if let Some(memory) = &implementation_memory {
+                            match memory.retrieve(&specification, session).await {
+                                Ok(Some(candidate)) => Some(candidate.prompt_reference()),
+                                Ok(None) => None,
+                                Err(error) => {
+                                    eprintln!(
+                                        "[indicator-agent] implementation memory retrieval failed; continuing without a reference: {error:#}"
+                                    );
+                                    session.record(
+                                        "implementation_memory/retrieval",
+                                        "unavailable",
+                                        None,
+                                        None,
+                                        None,
+                                        None,
+                                        Some(format!("{error:#}")),
+                                    );
+                                    None
+                                }
+                            }
+                        } else {
+                            None
+                        };
+
                         api::report_ui_progress(
                             is_ui_request,
-                            "Specification saved. Starting implementation…",
+                            if memory_reference.is_some() {
+                                "Prior implementation found. Starting implementation…"
+                            } else {
+                                "Specification saved. Starting implementation…"
+                            },
                         );
                         let spec_builder_result = spec_builder::build(
                             opencode_server,
                             session,
                             &path,
                             &implementation_directory,
+                            memory_reference,
                             is_ui_request,
                         )
                         .await
@@ -133,6 +167,31 @@ pub(crate) async fn run(
                         )
                         .await
                         .context("contractBuilder could not create a compiler-valid contract")?;
+
+                        if let Some(memory) = implementation_memory {
+                            if let Err(error) = memory
+                                .store_compiler_validated(
+                                    &specification,
+                                    &implementation_directory,
+                                    session,
+                                )
+                                .await
+                            {
+                                eprintln!(
+                                    "[indicator-agent] implementation memory storage failed; generated output remains available: {error:#}"
+                                );
+                                session.record(
+                                    "implementation_memory/store",
+                                    "unavailable",
+                                    None,
+                                    None,
+                                    Some("validation=contract_compiled_tests_not_run".to_owned()),
+                                    None,
+                                    Some(format!("{error:#}")),
+                                );
+                            }
+                        }
+
                         Ok(RunOutcome::ContractCreated {
                             path,
                             implementation_directory,
@@ -204,4 +263,83 @@ pub(crate) async fn run(
     }
 
     result
+}
+
+async fn open_implementation_memory(
+    config: &MemoryConfig,
+    session: &SessionLogger,
+) -> Option<ImplementationMemory> {
+    if !config.implementation_memory_enabled {
+        session.record(
+            "implementation_memory/open",
+            "skipped",
+            None,
+            None,
+            Some("reason=disabled".to_owned()),
+            None,
+            None,
+        );
+        return None;
+    }
+
+    match ImplementationMemory::open(config).await {
+        Ok(memory) => {
+            session.record(
+                "implementation_memory/open",
+                "completed",
+                None,
+                None,
+                Some(format!(
+                    "database={}",
+                    config.implementation_memory_database_path.display()
+                )),
+                None,
+                None,
+            );
+            Some(memory)
+        }
+        Err(error) => {
+            eprintln!(
+                "[indicator-agent] implementation memory unavailable; continuing without memory: {error:#}"
+            );
+            session.record(
+                "implementation_memory/open",
+                "unavailable",
+                None,
+                None,
+                None,
+                None,
+                Some(format!("{error:#}")),
+            );
+            None
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn disabled_implementation_memory_does_not_open_or_create_its_database() {
+        let root = tempfile::tempdir().unwrap();
+        let config = MemoryConfig {
+            embedding_endpoint: "http://127.0.0.1:1".to_owned(),
+            embedding_model_id: "test-model".to_owned(),
+            embedding_model_revision: "test-revision".to_owned(),
+            embedding_dimensions: 3,
+            embedding_timeout_seconds: 1,
+            database_path: root.path().join("knowledge.lancedb"),
+            implementation_memory_database_path: root.path().join("implementation_memory.lancedb"),
+            implementation_memory_enabled: false,
+        };
+        let session = SessionLogger::new();
+
+        assert!(
+            open_implementation_memory(&config, &session)
+                .await
+                .is_none()
+        );
+        assert!(!config.implementation_memory_database_path.exists());
+    }
 }

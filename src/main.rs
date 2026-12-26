@@ -234,6 +234,7 @@ async fn run(
 
     let outcome = workflow::run(
         &llm,
+        &config.memory,
         &config.opencode_server,
         &prompt,
         conversation_context,

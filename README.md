@@ -59,10 +59,25 @@ chat:
   provider: opencode # opencode or openrouter
   model: deepseek-v4.1-flash
   timeout_seconds: 300
+
+implementation_memory:
+  enabled: true
 ```
 
 `INDICATOR_AGENT_PROVIDER` and `INDICATOR_AGENT_MODEL` override the `chat`
 values; provider-specific model variables also override `chat.model`.
+Set `INDICATOR_AGENT_IMPLEMENTATION_MEMORY_ENABLED=false` to disable
+implementation memory.
+
+When enabled, the workflow searches implementation memory after saving the
+specification and passes a bounded prior example to `specBuilder` as untrusted
+reference material. After `/compiler` accepts `contract.ts`, it stores the
+specification and TypeScript artifacts in the separate local
+`data/implementation_memory.lancedb` database. Memory open, retrieval, and
+storage failures do not fail indicator generation. Embedding the specification
+requires `OPENCODE_API_KEY`, including when another provider is used for chat;
+the specification text is sent to the configured embedding endpoint, while the
+implementation artifacts are stored in the local database.
 
 `src/connectors/` provides the normalized internal chat API.
 The default chat provider is OpenCode and the default model is DeepSeek V4.1
@@ -98,8 +113,10 @@ stdin entry point. If compilation fails, `contractBuilder` gets one correction
 attempt with bounded compiler diagnostics. The generated implementation and
 tests are not run by the workflow.
 
-Knowledge indexing and implementation memory modules remain in the repository
-but are not invoked by the active workflow.
+Implementation memory entries are therefore marked as compiler-validated, not
+test-validated. Retrieved implementations are references only; the current
+specification remains authoritative. The separate curated-knowledge indexing
+code remains in the repository but is not invoked by the active workflow.
 
 The agent reports progress to `stderr`, including stage changes, timings, and
 bounded diagnostics. It does not print the API key or full model prompts or
