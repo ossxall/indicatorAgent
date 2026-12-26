@@ -12,6 +12,7 @@ interface AgentMessage {
     | { type: 'indicator'; source: string }
     | { type: 'specification'; markdown: string; path: string }
     | { type: 'timeline'; sessionId: string }
+    | { type: 'activity'; message: string; steps: WorkflowProgress[] }
   >
 }
 
@@ -75,6 +76,7 @@ const isHistoryOpen = ref(false)
 const isStreaming = ref(false)
 const streamStatus = ref('')
 const progressSteps = ref<WorkflowProgress[]>([])
+const streamingMessageId = ref('')
 const connectionStatus = ref('Connecting…')
 const { copy, copied } = useClipboard()
 let activeRequest: AbortController | undefined
@@ -96,6 +98,25 @@ const sortedChats = computed(() =>
     (first, second) => Date.parse(second.updatedAt) - Date.parse(first.updatedAt),
   ),
 )
+
+const displayMessages = computed<AgentMessage[]>(() => {
+  if (!isStreaming.value) return messages.value
+
+  return [
+    ...messages.value,
+    {
+      id: streamingMessageId.value,
+      role: 'assistant',
+      parts: [
+        {
+          type: 'activity',
+          message: streamStatus.value,
+          steps: progressSteps.value,
+        },
+      ],
+    },
+  ]
+})
 
 const messageActions = computed(() => [
   {
@@ -264,6 +285,7 @@ function getAgentConversation(): Array<{ role: AgentMessage['role']; content: st
         if (part.type === 'text') return part.text
         if (part.type === 'indicator') return `Generated indicator source:\n${part.source}`
         if (part.type === 'specification') return `Indicator specification saved to ${part.path}.`
+        if (part.type === 'activity') return ''
         return ''
       })
       .join('\n\n'),
@@ -279,7 +301,14 @@ function getMessageContent(message: AgentMessage): string {
           ? `Generated indicator source:\n${part.source}`
           : part.type === 'specification'
             ? `Specification saved to ${part.path}\n\n${part.markdown}`
-            : `Session timeline: ${timelineUrl(part.sessionId)}`,
+            : part.type === 'timeline'
+              ? `Session timeline: ${timelineUrl(part.sessionId)}`
+              : [
+                  part.message,
+                  ...part.steps.map(
+                    (step) => `${progressStageLabels[step.stage]}: ${step.message}`,
+                  ),
+                ].join('\n'),
     )
     .join('\n\n')
 }
@@ -298,6 +327,7 @@ async function submitMessage(): Promise<void> {
   isStreaming.value = true
   streamStatus.value = 'Starting the agent…'
   progressSteps.value = []
+  streamingMessageId.value = crypto.randomUUID()
   activeRequest = new AbortController()
   let terminalEventReceived = false
 
@@ -372,6 +402,7 @@ async function submitMessage(): Promise<void> {
   } finally {
     isStreaming.value = false
     streamStatus.value = ''
+    streamingMessageId.value = ''
     activeRequest = undefined
   }
 }
@@ -545,6 +576,10 @@ function timelineUrl(sessionId: string): string {
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
 }
+
+function getProgressStageLabel(stage: ProgressStage): string {
+  return progressStageLabels[stage]
+}
 </script>
 
 <template>
@@ -608,14 +643,14 @@ function errorMessage(error: unknown): string {
     </header>
 
     <div class="agent-chat-content">
-      <div v-if="messages.length === 0" class="agent-chat-empty">
+      <div v-if="displayMessages.length === 0" class="agent-chat-empty">
         <p>Describe an indicator to specify.</p>
         <span>The technical specification will be saved with the session.</span>
       </div>
       <UChatMessages
         v-else
         class="agent-chat-messages"
-        :messages="messages"
+        :messages="displayMessages"
         :auto-scroll="false"
         :should-auto-scroll="true"
         :user="{ color: 'neutral', variant: 'soft', actions: messageActions }"
@@ -634,6 +669,47 @@ function errorMessage(error: unknown): string {
           >
             {{ part.text }}
           </span>
+          <div
+            v-if="part.type === 'activity'"
+            class="agent-chat-activity"
+            role="status"
+            aria-live="polite"
+          >
+            <div class="agent-chat-streaming">
+              <UChatShimmer :text="part.message" />
+            </div>
+            <div v-if="part.steps.length > 0" class="agent-chat-progress">
+              <ol class="agent-chat-progress-list" aria-label="Workflow progress">
+                <li
+                  v-for="step in part.steps"
+                  :key="step.stage"
+                  class="agent-chat-progress-step"
+                  :class="`agent-chat-progress-step--${step.status}`"
+                  :aria-current="
+                    step.status === 'started' || step.status === 'updated' ? 'step' : undefined
+                  "
+                >
+                  <UIcon
+                    class="agent-chat-progress-icon"
+                    :name="
+                      step.status === 'completed'
+                        ? 'i-lucide-circle-check'
+                        : step.status === 'failed'
+                          ? 'i-lucide-circle-x'
+                          : 'i-lucide-loader-circle'
+                    "
+                    aria-hidden="true"
+                  />
+                  <span class="agent-chat-progress-copy">
+                    <span class="agent-chat-progress-title">
+                      {{ getProgressStageLabel(step.stage) }}
+                    </span>
+                    <span class="agent-chat-progress-message">{{ step.message }}</span>
+                  </span>
+                </li>
+              </ol>
+            </div>
+          </div>
           <pre
             v-if="part.type === 'specification'"
             class="agent-chat-specification"
@@ -670,44 +746,6 @@ function errorMessage(error: unknown): string {
           </a>
         </template>
       </UChatMessages>
-      <div v-if="isStreaming" class="agent-chat-progress">
-        <div class="agent-chat-streaming" role="status" aria-live="polite">
-          <UChatShimmer :text="streamStatus" />
-        </div>
-        <ol
-          v-if="progressSteps.length > 0"
-          class="agent-chat-progress-list"
-          aria-label="Workflow progress"
-        >
-          <li
-            v-for="step in progressSteps"
-            :key="step.stage"
-            class="agent-chat-progress-step"
-            :class="`agent-chat-progress-step--${step.status}`"
-            :aria-current="
-              step.status === 'started' || step.status === 'updated' ? 'step' : undefined
-            "
-          >
-            <UIcon
-              class="agent-chat-progress-icon"
-              :name="
-                step.status === 'completed'
-                  ? 'i-lucide-circle-check'
-                  : step.status === 'failed'
-                    ? 'i-lucide-circle-x'
-                    : 'i-lucide-loader-circle'
-              "
-              aria-hidden="true"
-            />
-            <span class="agent-chat-progress-copy">
-              <span class="agent-chat-progress-title">
-                {{ progressStageLabels[step.stage] }}
-              </span>
-              <span class="agent-chat-progress-message">{{ step.message }}</span>
-            </span>
-          </li>
-        </ol>
-      </div>
 
       <UChatPrompt
         v-model="input"
@@ -937,13 +975,18 @@ function errorMessage(error: unknown): string {
 
 .agent-chat-streaming {
   flex: 0 0 auto;
-  padding: 8px 10px 4px;
+  padding: 2px 0 4px;
   color: var(--text-muted);
   font-size: 12px;
 }
 
+.agent-chat-activity {
+  display: flex;
+  flex-direction: column;
+}
+
 .agent-chat-progress {
-  max-height: 38%;
+  max-height: min(38vh, 240px);
   flex: 0 0 auto;
   overflow: auto;
   border-top: 1px solid var(--border-subtle);
@@ -953,7 +996,7 @@ function errorMessage(error: unknown): string {
   display: grid;
   gap: 7px;
   margin: 0;
-  padding: 4px 10px 10px;
+  padding: 8px 0 4px;
   list-style: none;
 }
 
