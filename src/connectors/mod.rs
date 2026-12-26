@@ -724,10 +724,10 @@ mod tests {
     }
 
     #[test]
-    fn specification_generation_uses_a_32k_output_budget() {
+    fn specification_generation_uses_a_64k_output_budget() {
         let budgets = TokenBudgets::default();
-        assert_eq!(max_output_budget(&budgets, "specIndicator"), 32_768);
-        assert_eq!(max_output_budget(&budgets, "specIndicator/retry"), 32_768);
+        assert_eq!(max_output_budget(&budgets, "specIndicator"), 65_536);
+        assert_eq!(max_output_budget(&budgets, "specIndicator/retry"), 65_536);
         assert_eq!(
             max_output_budget(&budgets, "Interpreter"),
             budgets.default_max_output_tokens
