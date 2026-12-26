@@ -8,7 +8,10 @@ pub(crate) use opencode_server::{
     implement_with_opencode,
 };
 
-use crate::{config::ChatConfig, session::SessionLogger};
+use crate::{
+    config::{ChatConfig, TokenBudgets},
+    session::SessionLogger,
+};
 use anyhow::{Context, Result, bail};
 use reqwest::RequestBuilder;
 use serde::Serialize;
@@ -19,13 +22,6 @@ use std::{
 };
 
 const MAX_RESPONSE_BYTES: usize = 1_048_576;
-const DEFAULT_MAX_OUTPUT_TOKENS: u32 = 8_192;
-const SPEC_INDICATOR_MAX_OUTPUT_TOKENS: u32 = 100_000;
-const BABEL_AGENT_MAX_OUTPUT_TOKENS: u32 = 100_000;
-const DEFAULT_REASONING_MAX_TOKENS: u32 = 4_096;
-const RETRY_REASONING_MAX_TOKENS: u32 = 1_024;
-const SPEC_INDICATOR_REASONING_MAX_TOKENS: u32 = 8_192;
-const SPEC_INDICATOR_RETRY_REASONING_MAX_TOKENS: u32 = 4_096;
 
 pub(crate) fn env_string(name: &str, default: &str) -> Result<String> {
     match env::var(name) {
@@ -48,6 +44,7 @@ fn optional_env(name: &str) -> Result<Option<String>> {
 #[derive(Clone)]
 pub(crate) struct AiClient {
     provider: ChatProvider,
+    token_budgets: TokenBudgets,
 }
 
 #[derive(Clone)]
@@ -177,6 +174,7 @@ impl AiClient {
                 endpoint.as_deref(),
                 Some(&model),
                 timeout,
+                config.token_budgets.openrouter_max_output_tokens,
             )?),
             _ => unreachable!("configured_chat_provider_and_model validates the provider"),
         };
@@ -185,7 +183,10 @@ impl AiClient {
             provider.id(),
             provider.model()
         );
-        Ok(Self { provider })
+        Ok(Self {
+            provider,
+            token_budgets: config.token_budgets.clone(),
+        })
     }
 
     pub(crate) async fn complete(
@@ -257,10 +258,12 @@ impl AiClient {
         let provider_name = self.provider.id();
         let model = self.provider.model();
         let reasoning_max_tokens = match &self.provider {
-            ChatProvider::OpenCode(_) => reasoning_budget_for_model(model, phase),
+            ChatProvider::OpenCode(_) => {
+                reasoning_budget_for_model(model, phase, &self.token_budgets)
+            }
             ChatProvider::OpenRouter(_) => None,
         };
-        let max_tokens = max_output_budget(phase);
+        let max_tokens = max_output_budget(&self.token_budgets, phase);
         let reasoning_max_tokens_label = reasoning_max_tokens.map_or_else(
             || "not sent".to_owned(),
             |max_tokens| max_tokens.to_string(),
@@ -490,35 +493,39 @@ fn describe_usage(response: &Value) -> String {
     }
 }
 
-fn reasoning_budget(phase: &str) -> u32 {
+fn reasoning_budget(token_budgets: &TokenBudgets, phase: &str) -> u32 {
     if phase.starts_with("specIndicator") {
         if phase.ends_with("/retry") {
-            SPEC_INDICATOR_RETRY_REASONING_MAX_TOKENS
+            token_budgets.spec_indicator_retry_reasoning_max_tokens
         } else {
-            SPEC_INDICATOR_REASONING_MAX_TOKENS
+            token_budgets.spec_indicator_reasoning_max_tokens
         }
     } else if phase.ends_with("/retry") {
-        RETRY_REASONING_MAX_TOKENS
+        token_budgets.retry_reasoning_max_tokens
     } else {
-        DEFAULT_REASONING_MAX_TOKENS
+        token_budgets.default_reasoning_max_tokens
     }
 }
 
-fn max_output_budget(phase: &str) -> u32 {
+fn max_output_budget(token_budgets: &TokenBudgets, phase: &str) -> u32 {
     if phase.starts_with("specIndicator") {
-        SPEC_INDICATOR_MAX_OUTPUT_TOKENS
+        token_budgets.spec_indicator_max_output_tokens
     } else if phase.starts_with("BabelAgent") {
-        BABEL_AGENT_MAX_OUTPUT_TOKENS
+        token_budgets.babel_agent_max_output_tokens
     } else {
-        DEFAULT_MAX_OUTPUT_TOKENS
+        token_budgets.default_max_output_tokens
     }
 }
 
-fn reasoning_budget_for_model(model: &str, phase: &str) -> Option<u32> {
+fn reasoning_budget_for_model(
+    model: &str,
+    phase: &str,
+    token_budgets: &TokenBudgets,
+) -> Option<u32> {
     if model.starts_with("gpt-") {
         None
     } else {
-        Some(reasoning_budget(phase))
+        Some(reasoning_budget(token_budgets, phase))
     }
 }
 
@@ -703,39 +710,51 @@ mod tests {
 
     #[test]
     fn generation_phases_use_their_reasoning_budgets() {
-        assert_eq!(reasoning_budget("specIndicator"), 8_192);
-        assert_eq!(reasoning_budget("specIndicator/retry"), 4_096);
+        let budgets = TokenBudgets::default();
+        assert_eq!(reasoning_budget(&budgets, "specIndicator"), 4_096);
+        assert_eq!(reasoning_budget(&budgets, "specIndicator/retry"), 2_048);
         assert_eq!(
-            reasoning_budget("Interpreter"),
-            DEFAULT_REASONING_MAX_TOKENS
+            reasoning_budget(&budgets, "Interpreter"),
+            budgets.default_reasoning_max_tokens
         );
         assert_eq!(
-            reasoning_budget("Interpreter/retry"),
-            RETRY_REASONING_MAX_TOKENS
+            reasoning_budget(&budgets, "Interpreter/retry"),
+            budgets.retry_reasoning_max_tokens
         );
     }
 
     #[test]
-    fn specification_generation_uses_a_100k_output_budget() {
-        assert_eq!(max_output_budget("specIndicator"), 100_000);
-        assert_eq!(max_output_budget("specIndicator/retry"), 100_000);
-        assert_eq!(max_output_budget("Interpreter"), DEFAULT_MAX_OUTPUT_TOKENS);
+    fn specification_generation_uses_a_16k_output_budget() {
+        let budgets = TokenBudgets::default();
+        assert_eq!(max_output_budget(&budgets, "specIndicator"), 16_384);
+        assert_eq!(max_output_budget(&budgets, "specIndicator/retry"), 16_384);
+        assert_eq!(
+            max_output_budget(&budgets, "Interpreter"),
+            budgets.default_max_output_tokens
+        );
     }
 
     #[test]
-    fn babel_agent_translation_uses_a_100k_output_budget() {
-        assert_eq!(max_output_budget("BabelAgent/translation"), 100_000);
+    fn babel_agent_translation_uses_a_16k_output_budget() {
+        assert_eq!(
+            max_output_budget(&TokenBudgets::default(), "BabelAgent/translation"),
+            16_384
+        );
     }
 
     #[test]
     fn reasoning_token_limit_is_omitted_for_gpt_models() {
         assert_eq!(
-            reasoning_budget_for_model("gpt-6-luna", "Interpreter"),
+            reasoning_budget_for_model("gpt-6-luna", "Interpreter", &TokenBudgets::default()),
             None
         );
         assert_eq!(
-            reasoning_budget_for_model("deepseek-v4.1-flash", "Interpreter"),
-            Some(DEFAULT_REASONING_MAX_TOKENS)
+            reasoning_budget_for_model(
+                "deepseek-v4.1-flash",
+                "Interpreter",
+                &TokenBudgets::default()
+            ),
+            Some(TokenBudgets::default().default_reasoning_max_tokens)
         );
 
         let request = ChatRequest {

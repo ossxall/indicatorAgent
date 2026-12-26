@@ -24,6 +24,7 @@ impl Connector {
         endpoint: Option<&str>,
         model: Option<&str>,
         timeout: Duration,
+        default_max_output_tokens: u32,
     ) -> Result<Self> {
         let api_key = env::var("OPENROUTER_API_KEY")
             .context("set OPENROUTER_API_KEY to enable OpenRouter")?;
@@ -40,7 +41,7 @@ impl Connector {
             Ok(value) => value.parse::<u32>().context(
                 "INDICATOR_AGENT_OPENROUTER_MAX_OUTPUT_TOKENS must be a positive integer",
             )?,
-            Err(env::VarError::NotPresent) => 4096,
+            Err(env::VarError::NotPresent) => default_max_output_tokens,
             Err(error) => {
                 return Err(error)
                     .context("could not read INDICATOR_AGENT_OPENROUTER_MAX_OUTPUT_TOKENS");

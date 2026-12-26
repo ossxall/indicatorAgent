@@ -2,6 +2,15 @@ chat:
   provider: opencode
   model: deepseek-v4.1-flash
   timeout_seconds: 300
+  token_budgets:
+    default_max_output_tokens: 8192
+    spec_indicator_max_output_tokens: 16384
+    babel_agent_max_output_tokens: 16384
+    default_reasoning_max_tokens: 4096
+    retry_reasoning_max_tokens: 1024
+    spec_indicator_reasoning_max_tokens: 4096
+    spec_indicator_retry_reasoning_max_tokens: 2048
+    openrouter_max_output_tokens: 16384
 
 implementation_memory:
   enabled: true

@@ -39,7 +39,7 @@ export OPENCODE_API_KEY="..."
 # export INDICATOR_AGENT_OPENROUTER_MODEL="deepseek/deepseek-v4.1-flash-1214"
 # To use OpenRouter, also set OPENROUTER_API_KEY and
 # INDICATOR_AGENT_PROVIDER=openrouter.
-# export INDICATOR_AGENT_OPENROUTER_MAX_OUTPUT_TOKENS=4096
+# export INDICATOR_AGENT_OPENROUTER_MAX_OUTPUT_TOKENS=16384
 # The implementation stage starts `opencode serve` locally by default.
 # To connect to an existing server instead, set the URL in config.yaml or:
 # export INDICATOR_AGENT_OPENCODE_SERVER_URL="http://127.0.0.1:4096"
@@ -53,14 +53,23 @@ export OPENCODE_API_KEY="..."
 # export INDICATOR_AGENT_OPENCODE_STARTUP_TIMEOUT_SECONDS=30
 ```
 
-The root `config.yaml` controls chat model selection and the shared OpenCode
-Server settings used by `specBuilder` and `contractBuilder`:
+The root `config.yaml` controls chat model selection, token budgets, and the
+shared OpenCode Server settings used by `specBuilder` and `contractBuilder`:
 
 ```yaml
 chat:
   provider: opencode # opencode or openrouter
   model: deepseek-v4.1-flash
   timeout_seconds: 300
+  token_budgets:
+    default_max_output_tokens: 8192
+    spec_indicator_max_output_tokens: 16384
+    babel_agent_max_output_tokens: 16384
+    default_reasoning_max_tokens: 4096
+    retry_reasoning_max_tokens: 1024
+    spec_indicator_reasoning_max_tokens: 4096
+    spec_indicator_retry_reasoning_max_tokens: 2048
+    openrouter_max_output_tokens: 16384
 
 implementation_memory:
   enabled: true
@@ -77,6 +86,9 @@ opencode_server:
 
 `INDICATOR_AGENT_PROVIDER` and `INDICATOR_AGENT_MODEL` override the `chat`
 values; provider-specific model variables also override `chat.model`.
+Token limits are configured under `chat.token_budgets`; the
+`INDICATOR_AGENT_OPENROUTER_MAX_OUTPUT_TOKENS` environment variable overrides
+`chat.token_budgets.openrouter_max_output_tokens`.
 `INDICATOR_AGENT_OPENCODE_SERVER_URL`, `INDICATOR_AGENT_OPENCODE_BINARY`,
 `INDICATOR_AGENT_OPENCODE_AGENT`, `INDICATOR_AGENT_OPENCODE_MODEL`,
 `INDICATOR_AGENT_OPENCODE_TIMEOUT_SECONDS`, and

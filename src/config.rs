@@ -38,6 +38,64 @@ pub(crate) struct ChatConfig {
     pub(crate) provider: Option<String>,
     pub(crate) model: Option<String>,
     pub(crate) timeout_seconds: u64,
+    pub(crate) token_budgets: TokenBudgets,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(default)]
+pub(crate) struct TokenBudgets {
+    pub(crate) default_max_output_tokens: u32,
+    pub(crate) spec_indicator_max_output_tokens: u32,
+    pub(crate) babel_agent_max_output_tokens: u32,
+    pub(crate) default_reasoning_max_tokens: u32,
+    pub(crate) retry_reasoning_max_tokens: u32,
+    pub(crate) spec_indicator_reasoning_max_tokens: u32,
+    pub(crate) spec_indicator_retry_reasoning_max_tokens: u32,
+    pub(crate) openrouter_max_output_tokens: u32,
+}
+
+impl TokenBudgets {
+    fn validate(&self) -> Result<()> {
+        for (name, value) in [
+            (
+                "chat.token_budgets.default_max_output_tokens",
+                self.default_max_output_tokens,
+            ),
+            (
+                "chat.token_budgets.spec_indicator_max_output_tokens",
+                self.spec_indicator_max_output_tokens,
+            ),
+            (
+                "chat.token_budgets.babel_agent_max_output_tokens",
+                self.babel_agent_max_output_tokens,
+            ),
+            (
+                "chat.token_budgets.default_reasoning_max_tokens",
+                self.default_reasoning_max_tokens,
+            ),
+            (
+                "chat.token_budgets.retry_reasoning_max_tokens",
+                self.retry_reasoning_max_tokens,
+            ),
+            (
+                "chat.token_budgets.spec_indicator_reasoning_max_tokens",
+                self.spec_indicator_reasoning_max_tokens,
+            ),
+            (
+                "chat.token_budgets.spec_indicator_retry_reasoning_max_tokens",
+                self.spec_indicator_retry_reasoning_max_tokens,
+            ),
+            (
+                "chat.token_budgets.openrouter_max_output_tokens",
+                self.openrouter_max_output_tokens,
+            ),
+        ] {
+            if value == 0 {
+                bail!("{name} must be greater than zero");
+            }
+        }
+        Ok(())
+    }
 }
 
 impl Default for ChatConfig {
@@ -46,6 +104,22 @@ impl Default for ChatConfig {
             provider: None,
             model: None,
             timeout_seconds: 300,
+            token_budgets: TokenBudgets::default(),
+        }
+    }
+}
+
+impl Default for TokenBudgets {
+    fn default() -> Self {
+        Self {
+            default_max_output_tokens: 8_192,
+            spec_indicator_max_output_tokens: 16_384,
+            babel_agent_max_output_tokens: 16_384,
+            default_reasoning_max_tokens: 4_096,
+            retry_reasoning_max_tokens: 1_024,
+            spec_indicator_reasoning_max_tokens: 4_096,
+            spec_indicator_retry_reasoning_max_tokens: 2_048,
+            openrouter_max_output_tokens: 16_384,
         }
     }
 }
@@ -112,6 +186,7 @@ impl Config {
         if file_config.chat.timeout_seconds == 0 {
             bail!("chat.timeout_seconds must be greater than zero");
         }
+        file_config.chat.token_budgets.validate()?;
         let implementation_memory_enabled =
             implementation_memory_enabled_from_config(file_config.implementation_memory.enabled)?;
         let embedding_endpoint = env_string(
@@ -385,6 +460,41 @@ mod tests {
         assert_eq!(config.chat.provider.as_deref(), Some("openrouter"));
         assert_eq!(config.chat.model.as_deref(), Some("openai/gpt-4.1"));
         assert_eq!(config.chat.timeout_seconds, 300);
+    }
+
+    #[test]
+    fn parses_chat_token_budgets_and_defaults_omitted_values() {
+        let config: FileConfig = serde_yaml_ng::from_str(
+            "chat:\n  token_budgets:\n    spec_indicator_max_output_tokens: 20000\n",
+        )
+        .unwrap();
+
+        assert_eq!(
+            config.chat.token_budgets.spec_indicator_max_output_tokens,
+            20_000
+        );
+        assert_eq!(config.chat.token_budgets.default_max_output_tokens, 8_192);
+        assert_eq!(
+            config.chat.token_budgets.openrouter_max_output_tokens,
+            16_384
+        );
+    }
+
+    #[test]
+    fn rejects_zero_chat_token_budgets() {
+        let config: FileConfig =
+            serde_yaml_ng::from_str("chat:\n  token_budgets:\n    default_max_output_tokens: 0\n")
+                .unwrap();
+
+        assert!(
+            config
+                .chat
+                .token_budgets
+                .validate()
+                .unwrap_err()
+                .to_string()
+                .contains("chat.token_budgets.default_max_output_tokens")
+        );
     }
 
     #[test]
