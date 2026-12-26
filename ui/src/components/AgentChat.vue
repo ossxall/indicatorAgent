@@ -68,17 +68,28 @@ interface ApiError {
   message?: string
 }
 
+type AgentHealthStatus = 'checking' | 'healthy' | 'unavailable'
+
 const input = ref('')
 const messages = ref<AgentMessage[]>([])
 const chats = ref<StoredChat[]>([])
 const activeChatId = ref('')
 const isHistoryOpen = ref(false)
+const isHealthModalOpen = ref(false)
 const isStreaming = ref(false)
 const streamStatus = ref('')
 const progressSteps = ref<WorkflowProgress[]>([])
 const streamingMessageId = ref('')
+const agentHealthStatus = ref<AgentHealthStatus>('checking')
+const agentHealthLastCheckedAt = ref<number | null>(null)
+const agentHealthError = ref('')
 const { copy, copied } = useClipboard()
 let activeRequest: AbortController | undefined
+let healthPollInterval: number | undefined
+let healthRequest: AbortController | undefined
+
+const HEALTH_CHECK_INTERVAL_MS = 30_000
+const HEALTH_CHECK_TIMEOUT_MS = 5_000
 
 const progressStageLabels: Record<ProgressStage, string> = {
   preparing: 'Preparation',
@@ -91,6 +102,26 @@ const progressStageLabels: Record<ProgressStage, string> = {
   contract_validation: 'Contract validation',
   memory_storage: 'Implementation memory',
 }
+
+const agentHealthLabel = computed(() => {
+  switch (agentHealthStatus.value) {
+    case 'healthy':
+      return 'Healthy'
+    case 'unavailable':
+      return 'Unavailable'
+    default:
+      return 'Checking'
+  }
+})
+
+const agentHealthLastCheckedLabel = computed(() => {
+  if (agentHealthLastCheckedAt.value === null) return 'Not checked yet'
+
+  return new Intl.DateTimeFormat(undefined, {
+    dateStyle: 'medium',
+    timeStyle: 'short',
+  }).format(agentHealthLastCheckedAt.value)
+})
 
 const sortedChats = computed(() =>
   [...chats.value].sort(
@@ -132,9 +163,56 @@ const emit = defineEmits<{
   'generated-source': [source: string]
 }>()
 
-onMounted(restoreChats)
+onMounted(() => {
+  restoreChats()
+  void checkAgentHealth()
+  healthPollInterval = window.setInterval(() => {
+    void checkAgentHealth()
+  }, HEALTH_CHECK_INTERVAL_MS)
+})
 
-onBeforeUnmount(() => activeRequest?.abort())
+onBeforeUnmount(() => {
+  activeRequest?.abort()
+  if (healthPollInterval !== undefined) window.clearInterval(healthPollInterval)
+  healthRequest?.abort()
+  healthRequest = undefined
+})
+
+async function checkAgentHealth(): Promise<void> {
+  healthRequest?.abort()
+  const controller = new AbortController()
+  healthRequest = controller
+  agentHealthStatus.value = 'checking'
+  agentHealthError.value = ''
+
+  const timeoutId = window.setTimeout(() => controller.abort(), HEALTH_CHECK_TIMEOUT_MS)
+  try {
+    const response = await fetch('/api/health', {
+      method: 'GET',
+      cache: 'no-store',
+      signal: controller.signal,
+    })
+    if (!response.ok) {
+      throw new Error(`Health check returned HTTP ${response.status}.`)
+    }
+    if (healthRequest !== controller) return
+
+    agentHealthStatus.value = 'healthy'
+  } catch (error) {
+    if (healthRequest !== controller) return
+
+    agentHealthStatus.value = 'unavailable'
+    agentHealthError.value = controller.signal.aborted
+      ? 'The health check timed out.'
+      : errorMessage(error)
+  } finally {
+    window.clearTimeout(timeoutId)
+    if (healthRequest === controller) {
+      agentHealthLastCheckedAt.value = Date.now()
+      healthRequest = undefined
+    }
+  }
+}
 
 function restoreChats(): void {
   try {
@@ -574,7 +652,90 @@ function getProgressStageLabel(stage: ProgressStage): string {
 <template>
   <section class="agent-chat" aria-label="AI agent chat">
     <header class="agent-chat-header">
-      <h3>AI agent</h3>
+      <div class="agent-chat-header-title">
+        <h3>AI agent</h3>
+        <UModal
+          v-model:open="isHealthModalOpen"
+          title="Agent health"
+          description="Live status of the agent API."
+        >
+          <UButton
+            class="agent-health-trigger"
+            size="xs"
+            color="neutral"
+            variant="ghost"
+            :aria-label="`Agent health: ${agentHealthLabel}. Open health details.`"
+            @click="isHealthModalOpen = true"
+          >
+            <span
+              class="agent-health-dot"
+              :class="`agent-health-dot--${agentHealthStatus}`"
+              aria-hidden="true"
+            />
+            <span>{{ agentHealthLabel }}</span>
+          </UButton>
+
+          <template #body>
+            <div class="agent-health-details">
+              <div class="agent-health-result" role="status" aria-live="polite">
+                <span
+                  class="agent-health-dot agent-health-result-dot"
+                  :class="`agent-health-dot--${agentHealthStatus}`"
+                  aria-hidden="true"
+                />
+                <div>
+                  <p class="agent-health-result-title">{{ agentHealthLabel }}</p>
+                  <p v-if="agentHealthStatus === 'healthy'" class="agent-health-result-copy">
+                    The agent API is responding.
+                  </p>
+                  <p
+                    v-else-if="agentHealthStatus === 'unavailable'"
+                    class="agent-health-result-copy"
+                  >
+                    The agent API could not be reached.
+                  </p>
+                  <p v-else class="agent-health-result-copy">
+                    Checking whether the agent API is reachable…
+                  </p>
+                </div>
+              </div>
+              <p v-if="agentHealthError" class="agent-health-error">
+                {{ agentHealthError }}
+              </p>
+              <dl class="agent-health-metadata">
+                <div>
+                  <dt>Health endpoint</dt>
+                  <dd><code>GET /api/health</code></dd>
+                </div>
+                <div>
+                  <dt>Last checked</dt>
+                  <dd>{{ agentHealthLastCheckedLabel }}</dd>
+                </div>
+              </dl>
+              <p class="agent-health-note">
+                This check confirms the agent API is reachable. It does not verify external
+                model providers or other dependencies.
+              </p>
+            </div>
+          </template>
+
+          <template #footer>
+            <div class="agent-health-modal-actions">
+              <UButton
+                color="neutral"
+                variant="outline"
+                :disabled="agentHealthStatus === 'checking'"
+                @click="void checkAgentHealth()"
+              >
+                Refresh
+              </UButton>
+              <UButton color="neutral" @click="isHealthModalOpen = false">
+                Close
+              </UButton>
+            </div>
+          </template>
+        </UModal>
+      </div>
       <div class="agent-chat-header-actions">
         <UButton
           icon="i-lucide-plus"
@@ -781,6 +942,124 @@ function getProgressStageLabel(stage: ProgressStage): string {
   color: var(--text-primary);
   font-size: 12px;
   font-weight: 600;
+}
+
+.agent-chat-header-title {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: 8px;
+}
+
+.agent-health-trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding-inline: 6px;
+  color: var(--text-muted);
+  font-size: 10px;
+}
+
+.agent-health-trigger:hover {
+  color: var(--text-primary);
+}
+
+.agent-health-dot {
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  flex: 0 0 auto;
+  border-radius: 50%;
+}
+
+.agent-health-dot--checking {
+  background: #e6a23c;
+}
+
+.agent-health-dot--healthy {
+  background: #48c78e;
+}
+
+.agent-health-dot--unavailable {
+  background: #e98686;
+}
+
+.agent-health-details {
+  display: grid;
+  gap: 16px;
+}
+
+.agent-health-result {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+}
+
+.agent-health-result-dot {
+  margin-top: 5px;
+}
+
+.agent-health-result-title,
+.agent-health-result-copy,
+.agent-health-note,
+.agent-health-error {
+  margin: 0;
+}
+
+.agent-health-result-title {
+  color: var(--text-primary);
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.agent-health-result-copy,
+.agent-health-note,
+.agent-health-error {
+  color: var(--text-muted);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.agent-health-error {
+  color: #e98686;
+  overflow-wrap: anywhere;
+}
+
+.agent-health-metadata {
+  display: grid;
+  gap: 10px;
+  margin: 0;
+  padding: 12px 0;
+  border-top: 1px solid var(--border-subtle);
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.agent-health-metadata > div {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  font-size: 12px;
+}
+
+.agent-health-metadata dt {
+  color: var(--text-muted);
+}
+
+.agent-health-metadata dd {
+  margin: 0;
+  color: var(--text-primary);
+  text-align: right;
+}
+
+.agent-health-metadata code {
+  font: inherit;
+}
+
+.agent-health-modal-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
 }
 
 .agent-chat-header-actions {
