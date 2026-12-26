@@ -1,5 +1,6 @@
 use crate::{config::OpenCodeServerConfig, session::SessionLogger};
 use anyhow::{Context, Result, bail};
+use futures_util::StreamExt;
 use reqwest::{Client, RequestBuilder, Response, StatusCode, Url};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::Value;
@@ -13,12 +14,17 @@ use std::{
 };
 use tokio::{
     process::{Child, Command},
-    time::{Instant, sleep},
+    sync::oneshot,
+    task::JoinHandle,
+    time::{Instant, MissedTickBehavior, interval, sleep, timeout},
 };
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(45);
 const INTERRUPT_TIMEOUT: Duration = Duration::from_secs(5);
+const SESSION_LOG_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+const SESSION_LOG_HEARTBEAT_INTERVAL: Duration = Duration::from_secs(30);
+const MAX_SESSION_LOG_EVENT_BYTES: usize = 1_048_576;
 const MAX_READY_POLL_INTERVAL: Duration = Duration::from_millis(250);
 
 pub(crate) struct OpenCodeBuildResult {
@@ -52,6 +58,7 @@ impl OpenCodeTask {
 #[derive(Clone)]
 struct ApiClient {
     client: Client,
+    stream_client: Client,
     base_url: String,
     password: Option<String>,
     timeout: Duration,
@@ -80,6 +87,21 @@ struct SessionOutcome {
 #[derive(Deserialize)]
 struct SessionMessages {
     data: Vec<Value>,
+}
+
+#[derive(Default)]
+struct SseFrameDecoder {
+    pending_line: Vec<u8>,
+    event_name: Option<String>,
+    data_lines: Vec<String>,
+    frame_bytes: usize,
+    discarding_oversized_frame: bool,
+    discarding_oversized_line: bool,
+}
+
+struct SseFrame {
+    event_name: Option<String>,
+    data: String,
 }
 
 #[derive(Deserialize)]
@@ -223,8 +245,16 @@ impl ApiClient {
             .timeout(REQUEST_TIMEOUT)
             .build()
             .context("could not initialize the OpenCode server API client")?;
+        // Session logs are an open-ended SSE response. Keep a separate client
+        // without a total request timeout so an idle but healthy stream stays open.
+        let stream_client = Client::builder()
+            .no_proxy()
+            .connect_timeout(CONNECT_TIMEOUT)
+            .build()
+            .context("could not initialize the OpenCode session-log client")?;
         Ok(Self {
             client,
+            stream_client,
             base_url,
             password,
             timeout,
@@ -237,6 +267,10 @@ impl ApiClient {
 
     fn post(&self, path: &str) -> RequestBuilder {
         self.authenticate(self.client.post(format!("{}{path}", self.base_url)))
+    }
+
+    fn stream_get(&self, path: &str) -> RequestBuilder {
+        self.authenticate(self.stream_client.get(format!("{}{path}", self.base_url)))
     }
 
     fn authenticate(&self, request: RequestBuilder) -> RequestBuilder {
@@ -358,6 +392,32 @@ impl ApiClient {
             .await
     }
 
+    async fn open_session_log(&self, session_id: &str) -> Result<Response> {
+        let request = self.stream_get(&format!(
+            "/api/experimental/session/{session_id}/log?follow=true"
+        ));
+        let response = timeout(SESSION_LOG_CONNECT_TIMEOUT, request.send())
+            .await
+            .context("timed out connecting to the OpenCode session log")?
+            .context("could not connect to the OpenCode session log")?;
+        let status = response.status();
+        if !status.is_success() {
+            bail!("OpenCode returned HTTP {status} while opening the session log");
+        }
+        let content_type = response
+            .headers()
+            .get(reqwest::header::CONTENT_TYPE)
+            .and_then(|value| value.to_str().ok())
+            .unwrap_or_default();
+        if !content_type
+            .to_ascii_lowercase()
+            .starts_with("text/event-stream")
+        {
+            bail!("OpenCode session log did not return an SSE stream");
+        }
+        Ok(response)
+    }
+
     async fn verify_session(&self, session_id: &str) -> Result<()> {
         let response = self
             .get(&format!("/api/session/{session_id}"))
@@ -446,6 +506,326 @@ impl ApiClient {
             bail!("OpenCode returned HTTP {status} while {operation}");
         }
         Ok(())
+    }
+}
+
+impl SseFrameDecoder {
+    fn push(&mut self, bytes: &[u8]) -> Vec<SseFrame> {
+        let mut frames = Vec::new();
+        for byte in bytes {
+            if *byte == b'\n' {
+                if self.discarding_oversized_line {
+                    self.discarding_oversized_line = false;
+                    self.frame_bytes = self.frame_bytes.saturating_add(1);
+                    continue;
+                }
+                if self.pending_line.last() == Some(&b'\r') {
+                    self.pending_line.pop();
+                }
+                let line = String::from_utf8_lossy(&self.pending_line).into_owned();
+                self.pending_line.clear();
+                self.consume_line(&line, &mut frames);
+                self.frame_bytes = self.frame_bytes.saturating_add(1);
+            } else if !self.discarding_oversized_line {
+                self.pending_line.push(*byte);
+                self.frame_bytes = self.frame_bytes.saturating_add(1);
+                if self.frame_bytes > MAX_SESSION_LOG_EVENT_BYTES {
+                    self.discarding_oversized_frame = true;
+                    self.discarding_oversized_line = true;
+                    self.event_name = None;
+                    self.data_lines.clear();
+                    self.pending_line.clear();
+                }
+            }
+        }
+        frames
+    }
+
+    fn consume_line(&mut self, line: &str, frames: &mut Vec<SseFrame>) {
+        if line.is_empty() {
+            if !self.discarding_oversized_frame
+                && (!self.data_lines.is_empty() || self.event_name.is_some())
+            {
+                frames.push(SseFrame {
+                    event_name: self.event_name.take(),
+                    data: self.data_lines.join("\n"),
+                });
+            }
+            self.event_name = None;
+            self.data_lines.clear();
+            self.frame_bytes = 0;
+            self.discarding_oversized_frame = false;
+            self.discarding_oversized_line = false;
+            return;
+        }
+
+        if self.discarding_oversized_frame || line.starts_with(':') {
+            return;
+        }
+        let (field, value) = line.split_once(':').map_or((line, ""), |(field, value)| {
+            (field, value.strip_prefix(' ').unwrap_or(value))
+        });
+        match field {
+            "event" => self.event_name = Some(value.to_owned()),
+            "data" => self.data_lines.push(value.to_owned()),
+            _ => {}
+        }
+    }
+}
+
+async fn monitor_session_log(
+    client: ApiClient,
+    session_id: String,
+    task: OpenCodeTask,
+    operation_started: Instant,
+    mut stop: oneshot::Receiver<()>,
+) {
+    let response = tokio::select! {
+        _ = &mut stop => return,
+        response = client.open_session_log(&session_id) => response,
+    };
+
+    let response = match response {
+        Ok(response) => response,
+        Err(error) => {
+            eprintln!(
+                "[indicator-agent] {} OpenCode session log unavailable; completion wait continues (session={}, elapsed={:.1}s, reason={error:#})",
+                task.stage(),
+                session_id,
+                operation_started.elapsed().as_secs_f64()
+            );
+            monitor_without_session_log(
+                &task,
+                &session_id,
+                operation_started,
+                "unavailable",
+                None,
+                &mut stop,
+            )
+            .await;
+            return;
+        }
+    };
+
+    eprintln!(
+        "[indicator-agent] {} OpenCode session log connected (session={}, elapsed={:.1}s)",
+        task.stage(),
+        session_id,
+        operation_started.elapsed().as_secs_f64()
+    );
+    let mut stream = response.bytes_stream();
+    let mut decoder = SseFrameDecoder::default();
+    let mut last_event: Option<(String, Instant)> = None;
+    let mut heartbeat = interval(SESSION_LOG_HEARTBEAT_INTERVAL);
+    heartbeat.set_missed_tick_behavior(MissedTickBehavior::Skip);
+    heartbeat.tick().await;
+    let mut stream_open = true;
+
+    loop {
+        if !stream_open {
+            monitor_without_session_log(
+                &task,
+                &session_id,
+                operation_started,
+                "disconnected",
+                last_event.as_ref(),
+                &mut stop,
+            )
+            .await;
+            return;
+        }
+
+        tokio::select! {
+            _ = &mut stop => return,
+            _ = heartbeat.tick() => {
+                log_session_heartbeat(
+                    &task,
+                    &session_id,
+                    operation_started,
+                    "connected",
+                    last_event.as_ref(),
+                );
+            }
+            chunk = stream.next() => match chunk {
+                Some(Ok(chunk)) => {
+                    for frame in decoder.push(&chunk) {
+                        if let Some((event_type, tool_name)) = summarize_session_log_frame(&frame) {
+                            let should_log = should_log_session_event(&event_type);
+                            let summary = tool_name
+                                .map(|name| format!("{event_type} tool={name}"))
+                                .unwrap_or(event_type);
+                            if should_log {
+                                eprintln!(
+                                    "[indicator-agent] {} OpenCode event (session={}, elapsed={:.1}s, event={summary})",
+                                    task.stage(),
+                                    session_id,
+                                    operation_started.elapsed().as_secs_f64()
+                                );
+                            }
+                            last_event = Some((summary, Instant::now()));
+                        }
+                    }
+                }
+                Some(Err(error)) => {
+                    eprintln!(
+                        "[indicator-agent] {} OpenCode session log disconnected; completion wait continues (session={}, elapsed={:.1}s, reason={error})",
+                        task.stage(),
+                        session_id,
+                        operation_started.elapsed().as_secs_f64()
+                    );
+                    stream_open = false;
+                }
+                None => {
+                    eprintln!(
+                        "[indicator-agent] {} OpenCode session log closed; completion wait continues (session={}, elapsed={:.1}s)",
+                        task.stage(),
+                        session_id,
+                        operation_started.elapsed().as_secs_f64()
+                    );
+                    stream_open = false;
+                }
+            }
+        }
+    }
+}
+
+async fn monitor_without_session_log(
+    task: &OpenCodeTask,
+    session_id: &str,
+    operation_started: Instant,
+    stream_status: &'static str,
+    last_event: Option<&(String, Instant)>,
+    stop: &mut oneshot::Receiver<()>,
+) {
+    let mut heartbeat = interval(SESSION_LOG_HEARTBEAT_INTERVAL);
+    heartbeat.set_missed_tick_behavior(MissedTickBehavior::Skip);
+    heartbeat.tick().await;
+    loop {
+        tokio::select! {
+            _ = &mut *stop => return,
+            _ = heartbeat.tick() => {
+                log_session_heartbeat(
+                    task,
+                    session_id,
+                    operation_started,
+                    stream_status,
+                    last_event,
+                );
+            }
+        }
+    }
+}
+
+fn log_session_heartbeat(
+    task: &OpenCodeTask,
+    session_id: &str,
+    operation_started: Instant,
+    stream_status: &str,
+    last_event: Option<&(String, Instant)>,
+) {
+    let (last_event_summary, event_idle) = match last_event {
+        Some((summary, at)) => (
+            summary.as_str(),
+            format!("{:.1}s", at.elapsed().as_secs_f64()),
+        ),
+        None => ("none", "n/a".to_owned()),
+    };
+    eprintln!(
+        "[indicator-agent] {} OpenCode wait heartbeat (session={}, elapsed={:.1}s, log_stream={}, last_event={}, event_idle={})",
+        task.stage(),
+        session_id,
+        operation_started.elapsed().as_secs_f64(),
+        stream_status,
+        last_event_summary,
+        event_idle
+    );
+}
+
+fn summarize_session_log_frame(frame: &SseFrame) -> Option<(String, Option<String>)> {
+    let payload = decode_session_log_payload(&frame.data);
+    let event_type = payload
+        .as_ref()
+        .and_then(|payload| payload.get("type"))
+        .and_then(Value::as_str)
+        .or(frame.event_name.as_deref())?;
+    if !is_safe_session_log_event_type(event_type) {
+        return None;
+    }
+    let tool_name = if event_type.starts_with("session.tool.") {
+        payload
+            .as_ref()
+            .and_then(|payload| payload.pointer("/data/name"))
+            .and_then(Value::as_str)
+            .filter(|name| is_safe_log_label(name))
+            .map(str::to_owned)
+    } else {
+        None
+    };
+    Some((event_type.to_owned(), tool_name))
+}
+
+fn decode_session_log_payload(raw: &str) -> Option<Value> {
+    let mut payload = serde_json::from_str::<Value>(raw).ok()?;
+    for _ in 0..4 {
+        if let Some(event_type) = payload.get("type").and_then(Value::as_str)
+            && (event_type.starts_with("session.") || event_type == "log.synced")
+        {
+            return Some(payload);
+        }
+        match &payload {
+            Value::String(encoded) => payload = serde_json::from_str(encoded).ok()?,
+            Value::Object(object) => match object.get("data") {
+                Some(Value::String(encoded)) => payload = serde_json::from_str(encoded).ok()?,
+                Some(nested @ Value::Object(_)) => payload = nested.clone(),
+                _ => return Some(payload),
+            },
+            _ => return Some(payload),
+        }
+    }
+    Some(payload)
+}
+
+fn is_safe_session_log_event_type(event_type: &str) -> bool {
+    (event_type == "log.synced" || event_type.starts_with("session."))
+        && is_safe_log_label(event_type)
+}
+
+fn should_log_session_event(event_type: &str) -> bool {
+    matches!(
+        event_type,
+        "log.synced"
+            | "session.execution.started"
+            | "session.execution.succeeded"
+            | "session.execution.failed"
+            | "session.execution.interrupted"
+            | "session.step.started"
+            | "session.step.first-token"
+            | "session.step.ended"
+            | "session.step.failed"
+            | "session.tool.called"
+            | "session.tool.success"
+            | "session.tool.failed"
+            | "session.retry.scheduled"
+            | "session.compaction.started"
+            | "session.compaction.ended"
+            | "session.compaction.failed"
+    )
+}
+
+fn is_safe_log_label(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 48
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-'))
+}
+
+async fn stop_session_log_monitor(monitor: JoinHandle<()>) {
+    monitor.abort();
+    if let Err(error) = monitor.await
+        && !error.is_cancelled()
+    {
+        eprintln!("[indicator-agent] OpenCode session log monitor failed: {error}");
     }
 }
 
@@ -583,6 +963,10 @@ async fn run_opencode(
 
     let result = async {
         let client = ApiClient::new(&base_url, password, timeout)?;
+        eprintln!(
+            "[indicator-agent] {} creating OpenCode session (workflow_session_id={workflow_session_id})",
+            task.stage()
+        );
         let server_info = if let Some(server) = managed_server.as_mut() {
             client
                 .wait_until_ready(&mut server.child, startup_timeout)
@@ -590,6 +974,11 @@ async fn run_opencode(
         } else {
             client.server_info().await?
         };
+        eprintln!(
+            "[indicator-agent] {} OpenCode server ready (version={server_version})",
+            task.stage(),
+            server_version = server_info.version
+        );
         let opencode_session_id = client
             .create_session(
                 &project_root,
@@ -610,10 +999,89 @@ async fn run_opencode(
             Some(format!("opencode_session_id={opencode_session_id}")),
             None,
         );
-        client.submit_prompt(&opencode_session_id, prompt).await?;
-        client.wait_for_session(&opencode_session_id).await?;
+        eprintln!(
+            "[indicator-agent] {} OpenCode session created (session={}, server_version={})",
+            task.stage(),
+            opencode_session_id,
+            server_info.version
+        );
+
+        let session_started = Instant::now();
+        let (stop_log_monitor, log_monitor_stop) = oneshot::channel();
+        let log_monitor = tokio::spawn(monitor_session_log(
+            client.clone(),
+            opencode_session_id.clone(),
+            task,
+            session_started,
+            log_monitor_stop,
+        ));
+
+        let prompt_started = Instant::now();
+        eprintln!(
+            "[indicator-agent] {} submitting prompt to OpenCode (session={})",
+            task.stage(),
+            opencode_session_id
+        );
+        if let Err(error) = client
+            .submit_prompt(&opencode_session_id, prompt)
+            .await
+        {
+            eprintln!(
+                "[indicator-agent] {} OpenCode prompt submission failed (session={}, elapsed={:.1}s): {error:#}",
+                task.stage(),
+                opencode_session_id,
+                prompt_started.elapsed().as_secs_f64()
+            );
+            let _ = stop_log_monitor.send(());
+            stop_session_log_monitor(log_monitor).await;
+            return Err(error);
+        }
+        eprintln!(
+            "[indicator-agent] {} OpenCode prompt submitted (session={}, elapsed={:.1}s)",
+            task.stage(),
+            opencode_session_id,
+            prompt_started.elapsed().as_secs_f64()
+        );
+
+        let wait_started = Instant::now();
+        eprintln!(
+            "[indicator-agent] {} waiting for OpenCode session (session={}, timeout={}s)",
+            task.stage(),
+            opencode_session_id,
+            config.timeout_seconds
+        );
+        let wait_result = client.wait_for_session(&opencode_session_id).await;
+        let _ = stop_log_monitor.send(());
+        stop_session_log_monitor(log_monitor).await;
+        if let Err(error) = wait_result {
+            eprintln!(
+                "[indicator-agent] {} OpenCode session wait failed (session={}, elapsed={:.1}s): {error:#}",
+                task.stage(),
+                opencode_session_id,
+                wait_started.elapsed().as_secs_f64()
+            );
+            return Err(error);
+        }
+        eprintln!(
+            "[indicator-agent] {} OpenCode session became idle (session={}, elapsed={:.1}s)",
+            task.stage(),
+            opencode_session_id,
+            wait_started.elapsed().as_secs_f64()
+        );
+
+        eprintln!(
+            "[indicator-agent] {} verifying OpenCode session result (session={})",
+            task.stage(),
+            opencode_session_id
+        );
         client.verify_session(&opencode_session_id).await?;
         let generated_files = validate_generated_files(&project_root, &output_directory, task)?;
+        eprintln!(
+            "[indicator-agent] {} OpenCode output validated (session={}, generated_files={})",
+            task.stage(),
+            opencode_session_id,
+            generated_files.len()
+        );
         session_control.clear(&opencode_session_id)?;
 
         Ok(OpenCodeBuildResult {
@@ -850,17 +1318,27 @@ mod tests {
     use super::*;
     use axum::{
         Json, Router,
+        body::Body,
         extract::{Path as AxumPath, Query, State},
+        http::header,
+        response::Response,
         routing::{get, post},
     };
     use serde_json::json;
     use std::{collections::HashMap, sync::Arc};
-    use tokio::{net::TcpListener, sync::Mutex};
+    use tokio::{
+        net::TcpListener,
+        sync::{Mutex, Notify},
+    };
+
+    type CapturedRequest = Arc<Mutex<Option<(String, Option<String>)>>>;
 
     #[derive(Clone)]
     struct MockState {
         create_request: Arc<Mutex<Option<Value>>>,
-        interrupt_request: Arc<Mutex<Option<(String, Option<String>)>>>,
+        interrupt_request: CapturedRequest,
+        session_log_request: CapturedRequest,
+        session_log_requested: Arc<Notify>,
         interrupt_result: bool,
     }
 
@@ -883,8 +1361,46 @@ mod tests {
         StatusCode::OK
     }
 
-    async fn mock_wait(AxumPath(_session_id): AxumPath<String>) -> StatusCode {
-        StatusCode::NO_CONTENT
+    async fn mock_wait(
+        AxumPath(_session_id): AxumPath<String>,
+        State(state): State<MockState>,
+    ) -> StatusCode {
+        if tokio::time::timeout(
+            Duration::from_secs(2),
+            state.session_log_requested.notified(),
+        )
+        .await
+        .is_ok()
+        {
+            StatusCode::NO_CONTENT
+        } else {
+            StatusCode::REQUEST_TIMEOUT
+        }
+    }
+
+    async fn mock_session_log(
+        AxumPath(session_id): AxumPath<String>,
+        Query(query): Query<HashMap<String, String>>,
+        State(state): State<MockState>,
+    ) -> Response<Body> {
+        *state.session_log_request.lock().await = Some((session_id, query.get("follow").cloned()));
+        state.session_log_requested.notify_one();
+        let event = json!({
+            "type": "session.step.started",
+            "data": {
+                "sessionID": "ses_test",
+                "assistantMessageID": "msg_test"
+            }
+        });
+        let encoded = serde_json::to_string(&event).unwrap();
+        let body = format!(
+            "event: message\ndata: {}\n\n",
+            serde_json::to_string(&encoded).unwrap()
+        );
+        Response::builder()
+            .header(header::CONTENT_TYPE, "text/event-stream")
+            .body(Body::from(body))
+            .unwrap()
     }
 
     async fn mock_session(AxumPath(_session_id): AxumPath<String>) -> Json<Value> {
@@ -916,6 +1432,8 @@ mod tests {
         let state = MockState {
             create_request: Arc::new(Mutex::new(None)),
             interrupt_request: Arc::new(Mutex::new(None)),
+            session_log_request: Arc::new(Mutex::new(None)),
+            session_log_requested: Arc::new(Notify::new()),
             interrupt_result: false,
         };
         let app = Router::new()
@@ -925,6 +1443,10 @@ mod tests {
             .route(
                 "/api/experimental/session/{session_id}/wait",
                 post(mock_wait),
+            )
+            .route(
+                "/api/experimental/session/{session_id}/log",
+                get(mock_session_log),
             )
             .route("/api/session/{session_id}", get(mock_session))
             .route("/api/session/{session_id}/message", get(mock_messages))
@@ -1012,6 +1534,10 @@ mod tests {
                 "variant": "high"
             })
         );
+        assert_eq!(
+            state.session_log_request.lock().await.as_ref(),
+            Some(&("ses_test".to_owned(), Some("true".to_owned())))
+        );
 
         fs::write(
             output_directory.join("contract.ts"),
@@ -1086,6 +1612,123 @@ mod tests {
                 "providerID": "opencode"
             })
         );
+    }
+
+    #[test]
+    fn decodes_nested_session_log_sse_data_without_exposing_event_content() {
+        let event = json!({
+            "type": "session.tool.called",
+            "data": {
+                "name": "read",
+                "input": {"path": "/private/file", "token": "do-not-log"}
+            }
+        });
+        let encoded = serde_json::to_string(&event).unwrap();
+        let sse = format!(
+            "event: message\r\ndata: {}\r\n\r\n",
+            serde_json::to_string(&encoded).unwrap()
+        );
+        let mut decoder = SseFrameDecoder::default();
+        let mut frames = Vec::new();
+        for chunk in sse.as_bytes().chunks(7) {
+            frames.extend(decoder.push(chunk));
+        }
+
+        assert_eq!(frames.len(), 1);
+        assert_eq!(
+            summarize_session_log_frame(&frames[0]),
+            Some(("session.tool.called".to_owned(), Some("read".to_owned())))
+        );
+    }
+
+    #[test]
+    fn decodes_the_session_log_envelope_shape() {
+        let event = json!({
+            "type": "session.step.first-token",
+            "data": {
+                "sessionID": "ses_test",
+                "assistantMessageID": "msg_test"
+            }
+        });
+        let frame = SseFrame {
+            event_name: Some("message".to_owned()),
+            data: json!({
+                "id": "event_test",
+                "event": "log",
+                "data": serde_json::to_string(&event).unwrap()
+            })
+            .to_string(),
+        };
+
+        assert_eq!(
+            summarize_session_log_frame(&frame),
+            Some(("session.step.first-token".to_owned(), None))
+        );
+    }
+
+    #[test]
+    fn skips_oversized_sse_events_and_resumes_at_the_next_frame() {
+        let oversized = format!("data: {}\n\n", "x".repeat(MAX_SESSION_LOG_EVENT_BYTES));
+        let next_event = format!(
+            "data: {}\n\n",
+            json!({"type": "session.step.ended", "data": {}})
+        );
+        let mut decoder = SseFrameDecoder::default();
+        let mut frames = decoder.push(oversized.as_bytes());
+        frames.extend(decoder.push(next_event.as_bytes()));
+
+        assert_eq!(frames.len(), 1);
+        assert_eq!(
+            summarize_session_log_frame(&frames[0]),
+            Some(("session.step.ended".to_owned(), None))
+        );
+    }
+
+    #[test]
+    fn tracks_session_activity_without_exposing_payloads_or_unsafe_names() {
+        let frame = SseFrame {
+            event_name: Some("session.text.delta".to_owned()),
+            data: r#"{"type":"session.text.delta","data":{"text":"sensitive output"}}"#.to_owned(),
+        };
+        assert_eq!(
+            summarize_session_log_frame(&frame),
+            Some(("session.text.delta".to_owned(), None))
+        );
+        assert!(!should_log_session_event("session.text.delta"));
+
+        let frame = SseFrame {
+            event_name: None,
+            data: r#"{"type":"session.tool.called","data":{"name":"read\nsecret","input":"sensitive"}}"#
+                .to_owned(),
+        };
+        assert_eq!(
+            summarize_session_log_frame(&frame),
+            Some(("session.tool.called".to_owned(), None))
+        );
+    }
+
+    #[test]
+    fn tracks_other_documented_session_activity_events() {
+        for event_type in [
+            "session.step.streamed",
+            "session.tool.durable",
+            "session.tool.input.started",
+            "session.reasoning.started",
+        ] {
+            let frame = SseFrame {
+                event_name: None,
+                data: json!({"type": event_type, "data": {"text": "private"}}).to_string(),
+            };
+
+            assert_eq!(
+                summarize_session_log_frame(&frame),
+                Some((event_type.to_owned(), None))
+            );
+            assert!(
+                !should_log_session_event(event_type),
+                "high-volume event {event_type} should update activity without printing each event"
+            );
+        }
     }
 
     #[test]
