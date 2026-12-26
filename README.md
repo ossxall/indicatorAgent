@@ -60,7 +60,7 @@ shared OpenCode Server settings used by `specBuilder` and `contractBuilder`:
 chat:
   provider: opencode # opencode or openrouter
   model: deepseek-v4.1-flash
-  timeout_seconds: 1200
+  timeout_seconds: 1800
   token_budgets:
     default_max_output_tokens: 8192
     spec_indicator_max_output_tokens: 65536

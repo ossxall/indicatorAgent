@@ -103,7 +103,7 @@ impl Default for ChatConfig {
         Self {
             provider: None,
             model: None,
-            timeout_seconds: 1_200,
+            timeout_seconds: 1_800,
             token_budgets: TokenBudgets::default(),
         }
     }
@@ -498,10 +498,10 @@ mod tests {
     }
 
     #[test]
-    fn chat_timeout_defaults_to_twenty_minutes() {
+    fn chat_timeout_defaults_to_thirty_minutes() {
         let config: FileConfig = serde_yaml_ng::from_str("{}").unwrap();
 
-        assert_eq!(config.chat.timeout_seconds, 1_200);
+        assert_eq!(config.chat.timeout_seconds, 1_800);
     }
 
     #[test]
