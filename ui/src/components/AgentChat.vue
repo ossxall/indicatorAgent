@@ -3,6 +3,8 @@ import { useClipboard } from '@vueuse/core'
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 
 const CHAT_STORAGE_KEY = 'indicator-agent.chat-sessions.v1'
+const PROMPT_HISTORY_STORAGE_KEY = 'indicator-agent.prompt-history.v1'
+const MAX_PROMPT_HISTORY = 50
 
 interface AgentMessage {
   id: string
@@ -71,6 +73,8 @@ interface ApiError {
 type AgentHealthStatus = 'checking' | 'healthy' | 'unavailable'
 
 const input = ref('')
+const promptHistory = ref<string[]>([])
+const promptHistoryIndex = ref(-1)
 const messages = ref<AgentMessage[]>([])
 const chats = ref<StoredChat[]>([])
 const activeChatId = ref('')
@@ -87,6 +91,8 @@ const { copy, copied } = useClipboard()
 let activeRequest: AbortController | undefined
 let healthPollInterval: number | undefined
 let healthRequest: AbortController | undefined
+let promptHistorySaveTimer: number | undefined
+let promptHistoryDraft = ''
 
 const HEALTH_CHECK_INTERVAL_MS = 30_000
 const HEALTH_CHECK_TIMEOUT_MS = 5_000
@@ -165,7 +171,9 @@ const emit = defineEmits<{
 
 onMounted(() => {
   restoreChats()
+  restorePromptHistory()
   void checkAgentHealth()
+  window.addEventListener('pagehide', flushPromptHistorySave)
   healthPollInterval = window.setInterval(() => {
     void checkAgentHealth()
   }, HEALTH_CHECK_INTERVAL_MS)
@@ -176,6 +184,8 @@ onBeforeUnmount(() => {
   if (healthPollInterval !== undefined) window.clearInterval(healthPollInterval)
   healthRequest?.abort()
   healthRequest = undefined
+  window.removeEventListener('pagehide', flushPromptHistorySave)
+  flushPromptHistorySave()
 })
 
 async function checkAgentHealth(): Promise<void> {
@@ -344,6 +354,115 @@ function persistChats(): void {
   }
 }
 
+function restorePromptHistory(): void {
+  try {
+    const stored = localStorage.getItem(PROMPT_HISTORY_STORAGE_KEY)
+    if (!stored) return
+
+    const history: unknown = JSON.parse(stored)
+    if (Array.isArray(history) && history.every((message) => typeof message === 'string')) {
+      promptHistory.value = history.slice(-MAX_PROMPT_HISTORY)
+    }
+  } catch (error) {
+    console.warn('Could not restore prompt history from local storage.', error)
+  }
+}
+
+function recordPromptHistory(message: string): void {
+  promptHistory.value = [...promptHistory.value, message].slice(-MAX_PROMPT_HISTORY)
+  promptHistoryIndex.value = -1
+  promptHistoryDraft = ''
+  schedulePromptHistorySave()
+}
+
+function schedulePromptHistorySave(): void {
+  if (promptHistorySaveTimer !== undefined) return
+
+  promptHistorySaveTimer = window.setTimeout(() => {
+    promptHistorySaveTimer = undefined
+    persistPromptHistory()
+  }, 0)
+}
+
+function flushPromptHistorySave(): void {
+  if (promptHistorySaveTimer === undefined) return
+
+  window.clearTimeout(promptHistorySaveTimer)
+  promptHistorySaveTimer = undefined
+  persistPromptHistory()
+}
+
+function persistPromptHistory(): void {
+  try {
+    localStorage.setItem(PROMPT_HISTORY_STORAGE_KEY, JSON.stringify(promptHistory.value))
+  } catch (error) {
+    console.warn('Could not save prompt history to local storage.', error)
+  }
+}
+
+function handlePromptKeydown(event: KeyboardEvent): void {
+  if (
+    event.isComposing ||
+    event.altKey ||
+    event.ctrlKey ||
+    event.metaKey ||
+    event.shiftKey ||
+    (event.key !== 'ArrowUp' && event.key !== 'ArrowDown')
+  ) {
+    return
+  }
+
+  const textarea = event.target
+  if (!(textarea instanceof HTMLTextAreaElement)) return
+
+  if (event.key === 'ArrowUp') {
+    if (promptHistory.value.length === 0) return
+    if (
+      promptHistoryIndex.value === -1 &&
+      (textarea.selectionStart !== 0 || textarea.selectionEnd !== 0)
+    ) {
+      return
+    }
+
+    event.preventDefault()
+    if (promptHistoryIndex.value === -1) {
+      promptHistoryDraft = input.value
+      promptHistoryIndex.value = promptHistory.value.length - 1
+    } else {
+      promptHistoryIndex.value = Math.max(0, promptHistoryIndex.value - 1)
+    }
+  } else {
+    if (promptHistoryIndex.value === -1) return
+
+    event.preventDefault()
+    if (promptHistoryIndex.value === promptHistory.value.length - 1) {
+      promptHistoryIndex.value = -1
+      input.value = promptHistoryDraft
+      promptHistoryDraft = ''
+      setPromptCaret(textarea, input.value.length)
+      return
+    }
+
+    promptHistoryIndex.value += 1
+  }
+
+  input.value = promptHistory.value[promptHistoryIndex.value] ?? ''
+  setPromptCaret(textarea, input.value.length)
+}
+
+function resetPromptHistoryNavigation(): void {
+  if (promptHistoryIndex.value === -1) return
+
+  promptHistoryIndex.value = -1
+  promptHistoryDraft = ''
+}
+
+function setPromptCaret(textarea: HTMLTextAreaElement, position: number): void {
+  requestAnimationFrame(() => {
+    textarea.setSelectionRange(position, position)
+  })
+}
+
 function getAgentConversation(): Array<{ role: AgentMessage['role']; content: string }> {
   return messages.value.map((message) => ({
     role: message.role,
@@ -389,6 +508,7 @@ async function submitMessage(): Promise<void> {
     role: 'user',
     parts: [{ type: 'text', text }],
   })
+  recordPromptHistory(text)
   saveActiveChat()
   input.value = ''
   isStreaming.value = true
@@ -902,6 +1022,8 @@ function getProgressStageLabel(stage: ProgressStage): string {
         :autofocus="false"
         :rows="1"
         :maxrows="4"
+        @keydown="handlePromptKeydown"
+        @input="resetPromptHistoryNavigation"
         @submit="submitMessage"
       >
         <template #footer>
