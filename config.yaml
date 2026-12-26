@@ -1,6 +1,6 @@
 chat:
   provider: opencode
-  model: deepseek-v4.1-flash-fast
+  model: deepseek-v4.1-flash
   timeout_seconds: 300
 
 implementation_memory:
@@ -11,6 +11,6 @@ opencode_server:
   url: null
   binary: opencode
   agent: build
-  model: deepseek-v4.1-flash-fast
+  model: opencode/deepseek-v4.1-flash
   timeout_seconds: 3600
   startup_timeout_seconds: 30
