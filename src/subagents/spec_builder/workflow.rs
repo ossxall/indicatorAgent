@@ -1,5 +1,4 @@
 use crate::{
-    api,
     config::OpenCodeServerConfig,
     connectors::{OpenCodeBuildResult, implement_with_opencode},
     session::SessionLogger,
@@ -34,7 +33,6 @@ pub(crate) async fn build(
     specification_path: &Path,
     implementation_directory: &Path,
     prior_implementation_reference: Option<String>,
-    is_ui_request: bool,
 ) -> Result<SpecBuilderResult> {
     let started = Instant::now();
     let workflow_session_id = session.id();
@@ -61,7 +59,6 @@ pub(crate) async fn build(
         specification_path,
         implementation_directory,
         prior_implementation_reference,
-        is_ui_request,
     )
     .await;
 
@@ -101,7 +98,6 @@ async fn build_inner(
     specification_path: &Path,
     implementation_directory: &Path,
     prior_implementation_reference: Option<String>,
-    is_ui_request: bool,
 ) -> Result<SpecBuilderResult> {
     let project_root = env::current_dir()
         .context("could not determine the OpenCode workspace")?
@@ -148,7 +144,6 @@ async fn build_inner(
         include_str!("prompt.md")
     );
 
-    api::report_ui_progress(is_ui_request, "Building the indicator implementation…");
     eprintln!(
         "[indicator-agent] specBuilder dispatching to OpenCode (specification={}, output={implementation_relative})",
         specification_relative

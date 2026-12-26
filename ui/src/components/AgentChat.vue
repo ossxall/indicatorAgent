@@ -11,6 +11,7 @@ interface AgentMessage {
     | { type: 'text'; text: string }
     | { type: 'indicator'; source: string }
     | { type: 'specification'; markdown: string; path: string }
+    | { type: 'timeline'; sessionId: string }
   >
 }
 
@@ -21,9 +22,36 @@ interface StoredChat {
   messages: AgentMessage[]
 }
 
+type ProgressStage =
+  | 'preparing'
+  | 'request_review'
+  | 'source_translation'
+  | 'specification'
+  | 'memory_lookup'
+  | 'implementation'
+  | 'contract_composition'
+  | 'contract_validation'
+  | 'memory_storage'
+
+type ProgressStatus = 'started' | 'updated' | 'completed' | 'failed'
+
+interface WorkflowProgress {
+  stage: ProgressStage
+  status: ProgressStatus
+  message: string
+  attempt?: number
+  max_attempts?: number
+}
+
 type AgentStreamEvent =
-  | { type: 'progress'; message: string }
-  | { type: 'completed'; message: string; session_id: string; source: string }
+  | ({ type: 'progress' } & WorkflowProgress)
+  | {
+      type: 'completed'
+      message: string
+      session_id: string
+      source: string | null
+      contract_path: string
+    }
   | {
       type: 'specification_created'
       message: string
@@ -46,9 +74,22 @@ const activeChatId = ref('')
 const isHistoryOpen = ref(false)
 const isStreaming = ref(false)
 const streamStatus = ref('')
+const progressSteps = ref<WorkflowProgress[]>([])
 const connectionStatus = ref('Connecting…')
 const { copy, copied } = useClipboard()
 let activeRequest: AbortController | undefined
+
+const progressStageLabels: Record<ProgressStage, string> = {
+  preparing: 'Preparation',
+  request_review: 'Request review',
+  source_translation: 'Source translation',
+  specification: 'Technical specification',
+  memory_lookup: 'Prior implementation lookup',
+  implementation: 'Indicator implementation',
+  contract_composition: 'Contract composition',
+  contract_validation: 'Contract validation',
+  memory_storage: 'Implementation memory',
+}
 
 const sortedChats = computed(() =>
   [...chats.value].sort(
@@ -147,7 +188,8 @@ function isAgentMessage(value: unknown): value is AgentMessage {
           (part.type === 'indicator' && typeof part.source === 'string') ||
           (part.type === 'specification' &&
             typeof part.markdown === 'string' &&
-            typeof part.path === 'string')),
+            typeof part.path === 'string') ||
+          (part.type === 'timeline' && typeof part.sessionId === 'string')),
     )
   )
 }
@@ -220,7 +262,8 @@ function getAgentConversation(): Array<{ role: AgentMessage['role']; content: st
       .map((part) => {
         if (part.type === 'text') return part.text
         if (part.type === 'indicator') return `Generated indicator source:\n${part.source}`
-        return `Indicator specification saved to ${part.path}.`
+        if (part.type === 'specification') return `Indicator specification saved to ${part.path}.`
+        return ''
       })
       .join('\n\n'),
   }))
@@ -233,7 +276,9 @@ function getMessageContent(message: AgentMessage): string {
         ? part.text
         : part.type === 'indicator'
           ? `Generated indicator source:\n${part.source}`
-          : `Specification saved to ${part.path}\n\n${part.markdown}`,
+          : part.type === 'specification'
+            ? `Specification saved to ${part.path}\n\n${part.markdown}`
+            : `Session timeline: ${timelineUrl(part.sessionId)}`,
     )
     .join('\n\n')
 }
@@ -251,7 +296,9 @@ async function submitMessage(): Promise<void> {
   input.value = ''
   isStreaming.value = true
   streamStatus.value = 'Starting the agent…'
+  progressSteps.value = []
   activeRequest = new AbortController()
+  let terminalEventReceived = false
 
   try {
     const response = await fetch('/api/chat', {
@@ -281,25 +328,42 @@ async function submitMessage(): Promise<void> {
     await readServerSentEvents(response.body, (event) => {
       switch (event.type) {
         case 'progress':
-          streamStatus.value = event.message
+          applyProgressEvent(event)
           break
         case 'completed':
-          appendAssistantMessage(event.message, event.source)
+          terminalEventReceived = true
+          appendAssistantMessage(
+            `${event.message}\nContract: ${event.contract_path}`,
+            event.source ?? undefined,
+            event.session_id,
+          )
           break
         case 'specification_created':
-          appendAssistantSpecification(event.message, event.path, event.specification)
+          appendAssistantSpecification(
+            event.message,
+            event.path,
+            event.specification,
+          )
           break
         case 'blocked':
-          appendAssistantMessage(`BLOCKED: ${event.message}`)
+          terminalEventReceived = true
+          appendAssistantMessage(`BLOCKED: ${event.message}`, undefined, event.session_id)
           break
         case 'rejected':
-          appendAssistantMessage(event.message)
+          terminalEventReceived = true
+          appendAssistantMessage(event.message, undefined, event.session_id)
           break
         case 'error':
-          appendAssistantMessage(event.message)
+          terminalEventReceived = true
+          appendAssistantMessage(event.message, undefined, event.session_id ?? undefined)
           break
       }
     })
+    if (!terminalEventReceived) {
+      appendAssistantMessage(
+        'The connection closed before the agent sent a final result. Check the session timeline if one is available.',
+      )
+    }
   } catch (error) {
     if (!(error instanceof DOMException && error.name === 'AbortError')) {
       appendAssistantMessage(`Could not complete the request: ${errorMessage(error)}`)
@@ -311,9 +375,31 @@ async function submitMessage(): Promise<void> {
   }
 }
 
-function appendAssistantMessage(text: string, indicatorSource?: string): void {
+function applyProgressEvent(event: Extract<AgentStreamEvent, { type: 'progress' }>): void {
+  const attemptText =
+    event.attempt && event.max_attempts
+      ? ` (Attempt ${event.attempt} of ${event.max_attempts})`
+      : ''
+  const message = `${event.message}${attemptText}`
+  streamStatus.value = message
+
+  const progress: WorkflowProgress = { ...event, message }
+  const existingIndex = progressSteps.value.findIndex((step) => step.stage === event.stage)
+  if (existingIndex === -1) {
+    progressSteps.value.push(progress)
+  } else {
+    progressSteps.value[existingIndex] = progress
+  }
+}
+
+function appendAssistantMessage(
+  text: string,
+  indicatorSource?: string,
+  sessionId?: string,
+): void {
   const parts: AgentMessage['parts'] = [{ type: 'text', text }]
   if (indicatorSource) parts.push({ type: 'indicator', source: indicatorSource })
+  if (sessionId) parts.push({ type: 'timeline', sessionId })
 
   messages.value.push({
     id: crypto.randomUUID(),
@@ -382,18 +468,77 @@ function parseServerSentEvent(frame: string): AgentStreamEvent | null {
     .join('\n')
   if (!data) return null
 
-  const event = JSON.parse(data) as AgentStreamEvent
-  if (
-    event.type !== 'progress' &&
-    event.type !== 'completed' &&
-    event.type !== 'specification_created' &&
-    event.type !== 'blocked' &&
-    event.type !== 'rejected' &&
-    event.type !== 'error'
-  ) {
-    throw new Error('Agent sent an unknown stream event.')
-  }
+  const event: unknown = JSON.parse(data)
+  if (!isAgentStreamEvent(event)) throw new Error('Agent sent an invalid stream event.')
   return event
+}
+
+function isAgentStreamEvent(value: unknown): value is AgentStreamEvent {
+  if (!value || typeof value !== 'object') return false
+  const event = value as Record<string, unknown>
+  switch (event.type) {
+    case 'progress':
+      return (
+        isProgressStage(event.stage) &&
+        isProgressStatus(event.status) &&
+        typeof event.message === 'string' &&
+        (event.attempt === undefined ||
+          (typeof event.attempt === 'number' && Number.isInteger(event.attempt))) &&
+        (event.max_attempts === undefined ||
+          (typeof event.max_attempts === 'number' && Number.isInteger(event.max_attempts)))
+      )
+    case 'completed':
+      return (
+        typeof event.message === 'string' &&
+        typeof event.session_id === 'string' &&
+        (typeof event.source === 'string' || event.source === null) &&
+        typeof event.contract_path === 'string'
+      )
+    case 'specification_created':
+      return (
+        typeof event.message === 'string' &&
+        typeof event.session_id === 'string' &&
+        typeof event.path === 'string' &&
+        typeof event.specification === 'string'
+      )
+    case 'blocked':
+    case 'rejected':
+      return typeof event.message === 'string' && typeof event.session_id === 'string'
+    case 'error':
+      return (
+        typeof event.message === 'string' &&
+        (typeof event.session_id === 'string' || event.session_id === null)
+      )
+    default:
+      return false
+  }
+}
+
+function isProgressStage(value: unknown): value is ProgressStage {
+  return (
+    value === 'preparing' ||
+    value === 'request_review' ||
+    value === 'source_translation' ||
+    value === 'specification' ||
+    value === 'memory_lookup' ||
+    value === 'implementation' ||
+    value === 'contract_composition' ||
+    value === 'contract_validation' ||
+    value === 'memory_storage'
+  )
+}
+
+function isProgressStatus(value: unknown): value is ProgressStatus {
+  return (
+    value === 'started' ||
+    value === 'updated' ||
+    value === 'completed' ||
+    value === 'failed'
+  )
+}
+
+function timelineUrl(sessionId: string): string {
+  return `/sessions/${encodeURIComponent(sessionId)}/timeline.html`
 }
 
 function errorMessage(error: unknown): string {
@@ -512,15 +657,54 @@ function errorMessage(error: unknown): string {
               </span>
             </span>
           </UButton>
+          <a
+            v-if="part.type === 'timeline'"
+            class="agent-chat-timeline-link"
+            :href="timelineUrl(part.sessionId)"
+            target="_blank"
+            rel="noopener noreferrer"
+          >
+            Open session timeline
+          </a>
         </template>
       </UChatMessages>
-      <div
-        v-if="isStreaming"
-        class="agent-chat-streaming"
-        role="status"
-        aria-live="polite"
-      >
-        <UChatShimmer :text="streamStatus" />
+      <div v-if="isStreaming" class="agent-chat-progress">
+        <div class="agent-chat-streaming" role="status" aria-live="polite">
+          <UChatShimmer :text="streamStatus" />
+        </div>
+        <ol
+          v-if="progressSteps.length > 0"
+          class="agent-chat-progress-list"
+          aria-label="Workflow progress"
+        >
+          <li
+            v-for="step in progressSteps"
+            :key="step.stage"
+            class="agent-chat-progress-step"
+            :class="`agent-chat-progress-step--${step.status}`"
+            :aria-current="
+              step.status === 'started' || step.status === 'updated' ? 'step' : undefined
+            "
+          >
+            <UIcon
+              class="agent-chat-progress-icon"
+              :name="
+                step.status === 'completed'
+                  ? 'i-lucide-circle-check'
+                  : step.status === 'failed'
+                    ? 'i-lucide-circle-x'
+                    : 'i-lucide-loader-circle'
+              "
+              aria-hidden="true"
+            />
+            <span class="agent-chat-progress-copy">
+              <span class="agent-chat-progress-title">
+                {{ progressStageLabels[step.stage] }}
+              </span>
+              <span class="agent-chat-progress-message">{{ step.message }}</span>
+            </span>
+          </li>
+        </ol>
       </div>
 
       <UChatPrompt
@@ -682,6 +866,21 @@ function errorMessage(error: unknown): string {
   overflow-wrap: anywhere;
 }
 
+.agent-chat-timeline-link {
+  width: fit-content;
+  margin-top: 6px;
+  color: var(--text-primary);
+  font-size: 11px;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.agent-chat-timeline-link:focus-visible {
+  border-radius: 2px;
+  outline: 2px solid var(--accent);
+  outline-offset: 3px;
+}
+
 .agent-chat-specification {
   max-height: 60vh;
   overflow: auto;
@@ -736,9 +935,70 @@ function errorMessage(error: unknown): string {
 
 .agent-chat-streaming {
   flex: 0 0 auto;
-  padding: 8px 10px 12px;
+  padding: 8px 10px 4px;
   color: var(--text-muted);
   font-size: 12px;
+}
+
+.agent-chat-progress {
+  max-height: 38%;
+  flex: 0 0 auto;
+  overflow: auto;
+  border-top: 1px solid var(--border-subtle);
+}
+
+.agent-chat-progress-list {
+  display: grid;
+  gap: 7px;
+  margin: 0;
+  padding: 4px 10px 10px;
+  list-style: none;
+}
+
+.agent-chat-progress-step {
+  display: flex;
+  min-width: 0;
+  align-items: flex-start;
+  gap: 8px;
+  color: var(--text-muted);
+  font-size: 10px;
+  line-height: 1.4;
+}
+
+.agent-chat-progress-icon {
+  width: 13px;
+  height: 13px;
+  flex: 0 0 auto;
+  margin-top: 1px;
+}
+
+.agent-chat-progress-step--completed .agent-chat-progress-icon {
+  color: #91d4bd;
+}
+
+.agent-chat-progress-step--started .agent-chat-progress-icon,
+.agent-chat-progress-step--updated .agent-chat-progress-icon {
+  color: #e6a23c;
+  animation: agent-progress-spin 1.4s linear infinite;
+}
+
+.agent-chat-progress-step--failed .agent-chat-progress-icon {
+  color: #e98686;
+}
+
+.agent-chat-progress-copy {
+  display: grid;
+  min-width: 0;
+  gap: 1px;
+}
+
+.agent-chat-progress-title {
+  color: var(--text-primary);
+  font-weight: 600;
+}
+
+.agent-chat-progress-message {
+  overflow-wrap: anywhere;
 }
 
 .agent-chat-prompt {
@@ -759,6 +1019,19 @@ function errorMessage(error: unknown): string {
 @keyframes agent-status-pulse {
   50% {
     opacity: 0.45;
+  }
+}
+
+@keyframes agent-progress-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .agent-chat-progress-step--started .agent-chat-progress-icon,
+  .agent-chat-progress-step--updated .agent-chat-progress-icon {
+    animation: none;
   }
 }
 

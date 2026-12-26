@@ -70,14 +70,19 @@ struct GenerateResponse {
 #[serde(tag = "type", rename_all = "snake_case")]
 pub(crate) enum UiEvent {
     Progress {
+        stage: UiProgressStage,
+        status: UiProgressStatus,
         message: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        attempt: Option<usize>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        max_attempts: Option<usize>,
     },
-    /// Internal child-process marker; the API consumes it and does not forward it over SSE.
-    SilentCompletion,
     Completed {
         message: String,
         session_id: String,
-        source: String,
+        source: Option<String>,
+        contract_path: String,
     },
     SpecificationCreated {
         message: String,
@@ -99,13 +104,38 @@ pub(crate) enum UiEvent {
     },
 }
 
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum UiProgressStage {
+    Preparing,
+    RequestReview,
+    SourceTranslation,
+    Specification,
+    MemoryLookup,
+    Implementation,
+    ContractComposition,
+    ContractValidation,
+    MemoryStorage,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum UiProgressStatus {
+    Started,
+    Updated,
+    Completed,
+    Failed,
+}
+
 impl UiEvent {
     fn is_terminal(&self) -> bool {
-        !matches!(self, Self::Progress { .. } | Self::SilentCompletion)
-    }
-
-    fn is_silent_completion(&self) -> bool {
-        matches!(self, Self::SilentCompletion)
+        matches!(
+            self,
+            Self::Completed { .. }
+                | Self::Blocked { .. }
+                | Self::Rejected { .. }
+                | Self::Error { .. }
+        )
     }
 }
 
@@ -117,10 +147,21 @@ pub(crate) fn emit_ui_event(event: &UiEvent) -> Result<()> {
     Ok(())
 }
 
-pub(crate) fn report_ui_progress(enabled: bool, message: impl Into<String>) {
+pub(crate) fn report_ui_progress(
+    enabled: bool,
+    stage: UiProgressStage,
+    status: UiProgressStatus,
+    message: impl Into<String>,
+    attempt: Option<usize>,
+    max_attempts: Option<usize>,
+) {
     if enabled
         && let Err(error) = emit_ui_event(&UiEvent::Progress {
+            stage,
+            status,
             message: message.into(),
+            attempt,
+            max_attempts,
         })
     {
         eprintln!("[indicator-agent] could not write UI progress event: {error:#}");
@@ -262,7 +303,6 @@ async fn generate_indicator(
         let mut stdout = BufReader::new(stdout);
         let mut line = String::new();
         let mut terminal_seen = false;
-        let mut silent_completion = false;
         loop {
             line.clear();
             match stdout.read_line(&mut line).await {
@@ -276,10 +316,6 @@ async fn generate_indicator(
 
             match serde_json::from_str::<UiEvent>(line.trim()) {
                 Ok(agent_event) => {
-                    if agent_event.is_silent_completion() {
-                        silent_completion = true;
-                        continue;
-                    }
                     terminal_seen |= agent_event.is_terminal();
                     match Event::default().json_data(agent_event) {
                         Ok(event) => {
@@ -300,7 +336,7 @@ async fn generate_indicator(
                 }
             }
         }
-        (terminal_seen, silent_completion)
+        terminal_seen
     });
     let stderr_task = tokio::spawn(async move {
         let mut line = Vec::new();
@@ -321,22 +357,18 @@ async fn generate_indicator(
                 return;
             }
         };
-        let (terminal_seen, silent_completion) = match stdout_task.await {
+        let terminal_seen = match stdout_task.await {
             Ok(result) => result,
             Err(error) => {
                 eprintln!("[indicator-agent] could not collect agent events: {error}");
-                (false, false)
+                false
             }
         };
         if let Err(error) = stderr_task.await {
             eprintln!("[indicator-agent] could not relay agent logs: {error}");
         }
 
-        if should_emit_missing_result_error(
-            terminal_seen,
-            silent_completion,
-            status.as_ref().is_ok_and(|status| status.success()),
-        ) {
+        if should_emit_missing_result_error(terminal_seen) {
             let message = match status {
                 Ok(status) if status.success() => {
                     "The agent ended without a final result.".to_owned()
@@ -370,12 +402,8 @@ async fn generate_indicator(
         .into_response())
 }
 
-fn should_emit_missing_result_error(
-    terminal_seen: bool,
-    silent_completion: bool,
-    child_succeeded: bool,
-) -> bool {
-    !terminal_seen && !(silent_completion && child_succeeded)
+fn should_emit_missing_result_error(terminal_seen: bool) -> bool {
+    !terminal_seen
 }
 
 fn api_error(status: StatusCode, message: &str) -> (StatusCode, Json<GenerateResponse>) {
@@ -435,13 +463,27 @@ mod tests {
         let event = UiEvent::Completed {
             message: "Done".to_owned(),
             session_id: "test-session".to_owned(),
-            source: "export function calculate() {}".to_owned(),
+            source: Some("export function calculate() {}".to_owned()),
+            contract_path: "sessions/test-session/indicator/contract.ts".to_owned(),
         };
         let encoded = serde_json::to_string(&event).unwrap();
         assert!(encoded.starts_with(r#"{"type":"completed""#));
         assert!(event.is_terminal());
+        let progress = serde_json::to_value(UiEvent::Progress {
+            stage: UiProgressStage::RequestReview,
+            status: UiProgressStatus::Started,
+            message: "Checking the indicator request…".to_owned(),
+            attempt: Some(1),
+            max_attempts: Some(2),
+        })
+        .unwrap();
+        assert_eq!(progress["type"], "progress");
+        assert_eq!(progress["stage"], "request_review");
+        assert_eq!(progress["status"], "started");
+        assert_eq!(progress["attempt"], 1);
+        assert_eq!(progress["max_attempts"], 2);
         assert!(
-            UiEvent::SpecificationCreated {
+            !UiEvent::SpecificationCreated {
                 message: "Specification saved.".to_owned(),
                 session_id: "test-session".to_owned(),
                 path: "sessions/test-session/spec.md".to_owned(),
@@ -451,15 +493,15 @@ mod tests {
         );
         assert!(
             !UiEvent::Progress {
-                message: "Working".to_owned()
+                stage: UiProgressStage::Implementation,
+                status: UiProgressStatus::Started,
+                message: "Working".to_owned(),
+                attempt: None,
+                max_attempts: None,
             }
             .is_terminal()
         );
-        assert!(UiEvent::SilentCompletion.is_silent_completion());
-        assert!(!UiEvent::SilentCompletion.is_terminal());
-        assert!(!should_emit_missing_result_error(true, false, true));
-        assert!(!should_emit_missing_result_error(false, true, true));
-        assert!(should_emit_missing_result_error(false, true, false));
-        assert!(should_emit_missing_result_error(false, false, true));
+        assert!(!should_emit_missing_result_error(true));
+        assert!(should_emit_missing_result_error(false));
     }
 }

@@ -142,7 +142,7 @@ does not assign special meaning to specific stage or event names. Events with
 `elapsed_ms`/`duration_ms` are displayed as spans; to pair a start and end event,
 provide `span_id` and `phase` with the values `start` and `end`.
 
-No interface is shown while the agent runs. After completion, open
+For CLI runs, no interface is shown while the agent runs. After completion, open
 `sessions/<session_id>/timeline.html` in a browser to view the generated timeline
 with an embedded copy of the `session.json` data, without a server or file picker.
 
@@ -168,10 +168,12 @@ npm --prefix ui run dev
 ```
 
 Open `http://127.0.0.1:5173`. Chat requests run through the agent API on port
-`3001`; successful requests save the specification and generated implementation
-in that session. The chat stream reports progress and closes silently after a
-successful implementation; it does not add a completion message to the chat.
-The API serves session timelines but does not expose session JSON.
+`3001`; requests stream structured workflow progress and save the specification
+and generated implementation in that session. The specification appears in chat
+when it is saved; after the contract compiles, the chat reports completion and
+offers the contract source for loading into the editor. Final results link to the
+session timeline. The API serves session timelines but does not expose session
+JSON.
 
 ## Usage
 
@@ -194,8 +196,9 @@ Server API to create the indicator implementation, visual module, and tests in
 the session's `indicator/` directory. After `specBuilder` succeeds, `master`
 dispatches to `contractBuilder`. It uses OpenCode and the
 `open-charts-generator` skill to combine the indicator and visual behavior into
-`contract.ts`, then validates that contract with `/compiler`. Successful UI
-requests end silently after the compiler-validated contract is persisted;
-failures are reported to the UI and recorded in the session timeline.
+`contract.ts`, then validates that contract with `/compiler`. UI requests report
+the current workflow stages, including contract validation and correction.
+Successful UI requests return the compiler-validated contract to the chat; the
+generated implementation and tests are not run by the workflow.
 
 GNU GPL V3.0 only.

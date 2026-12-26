@@ -111,9 +111,30 @@ async fn main() -> Result<()> {
                 message: questions.clone(),
                 session_id: session.id().to_owned(),
             },
-            Ok(workflow::RunOutcome::ContractCreated { .. }) => api::UiEvent::SilentCompletion,
+            Ok(workflow::RunOutcome::ContractCreated { contract_path, .. }) => {
+                let source = match std::fs::read_to_string(contract_path) {
+                    Ok(source) => Some(source),
+                    Err(error) => {
+                        eprintln!(
+                            "[indicator-agent] generated contract could not be attached to the UI response: {error}"
+                        );
+                        None
+                    }
+                };
+                let message = if source.is_some() {
+                    "Indicator contract generated and compiler-validated. Generated tests were not run."
+                } else {
+                    "Indicator contract generated and compiler-validated, but could not be attached to this chat. Open the session timeline."
+                };
+                api::UiEvent::Completed {
+                    message: message.to_owned(),
+                    session_id: session.id().to_owned(),
+                    source,
+                    contract_path: contract_path.to_string_lossy().replace('\\', "/"),
+                }
+            }
             Err(_) => api::UiEvent::Error {
-                message: "Indicator generation failed. Check the agent logs and try again."
+                message: "Indicator generation failed. Open the session timeline for details, then try again."
                     .to_owned(),
                 session_id: Some(session.id().to_owned()),
             },
@@ -134,7 +155,14 @@ async fn run(
 ) -> Result<workflow::RunOutcome> {
     let started = Instant::now();
     session.record("request", "started", None, None, None, None, None);
-    api::report_ui_progress(is_ui_request, "Preparing the agent…");
+    api::report_ui_progress(
+        is_ui_request,
+        api::UiProgressStage::Preparing,
+        api::UiProgressStatus::Started,
+        "Preparing the agent…",
+        None,
+        None,
+    );
     session.record("configuration", "started", None, None, None, None, None);
     let config = match config::Config::from_env() {
         Ok(config) => {
@@ -231,6 +259,14 @@ async fn run(
             return Err(error);
         }
     };
+    api::report_ui_progress(
+        is_ui_request,
+        api::UiProgressStage::Preparing,
+        api::UiProgressStatus::Completed,
+        "Agent is ready.",
+        None,
+        None,
+    );
 
     let outcome = workflow::run(
         &llm,

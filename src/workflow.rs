@@ -1,5 +1,5 @@
 use crate::{
-    api::{self, ConversationMessage},
+    api::{self, ConversationMessage, UiProgressStage, UiProgressStatus},
     config::{MemoryConfig, OpenCodeServerConfig},
     connectors::AiClient,
     session::SessionLogger,
@@ -54,11 +54,28 @@ pub(crate) async fn run(
         None,
     );
 
-    api::report_ui_progress(is_ui_request, "Checking the request…");
+    api::report_ui_progress(
+        is_ui_request,
+        UiProgressStage::RequestReview,
+        UiProgressStatus::Started,
+        "Checking the indicator request…",
+        None,
+        None,
+    );
     eprintln!("[indicator-agent] master dispatching to Interpreter");
 
     let result = async {
-        match interpreter::interpret(llm, user_prompt, conversation_context, session).await? {
+        let interpreter_result =
+            interpreter::interpret(llm, user_prompt, conversation_context, session).await?;
+        api::report_ui_progress(
+            is_ui_request,
+            UiProgressStage::RequestReview,
+            UiProgressStatus::Completed,
+            "Request review complete.",
+            None,
+            None,
+        );
+        match interpreter_result {
             InterpreterResult::Reject { reason } => {
                 eprintln!(
                     "[indicator-agent] Interpreter rejected request (reason={} characters, elapsed={:.1}s)",
@@ -72,18 +89,40 @@ pub(crate) async fn run(
                 indicator_code,
             } => {
                 let babel_translation = if indicator_code {
-                    api::report_ui_progress(is_ui_request, "Translating indicator calculations…");
+                    api::report_ui_progress(
+                        is_ui_request,
+                        UiProgressStage::SourceTranslation,
+                        UiProgressStatus::Started,
+                        "Translating the supplied indicator calculations…",
+                        None,
+                        None,
+                    );
                     eprintln!("[indicator-agent] master dispatching to BabelAgent");
-                    Some(
-                        babel_agent::translate(llm, user_prompt, &resolved_brief, session).await?,
-                    )
+                    let translation =
+                        babel_agent::translate(llm, user_prompt, &resolved_brief, session).await?;
+                    api::report_ui_progress(
+                        is_ui_request,
+                        UiProgressStage::SourceTranslation,
+                        UiProgressStatus::Completed,
+                        "Calculation translation complete.",
+                        None,
+                        None,
+                    );
+                    Some(translation)
                 } else {
                     None
                 };
 
-                api::report_ui_progress(is_ui_request, "Creating the technical specification…");
+                api::report_ui_progress(
+                    is_ui_request,
+                    UiProgressStage::Specification,
+                    UiProgressStatus::Started,
+                    "Creating the technical specification…",
+                    None,
+                    None,
+                );
                 eprintln!("[indicator-agent] master dispatching to specIndicator");
-                match spec_indicator::create(
+                let specification_result = spec_indicator::create(
                     llm,
                     user_prompt,
                     conversation_context,
@@ -91,25 +130,72 @@ pub(crate) async fn run(
                     babel_translation.as_deref(),
                     session,
                 )
-                .await?
-                {
+                .await?;
+                match specification_result {
                     SpecIndicatorResult::Blocked { questions } => {
+                        api::report_ui_progress(
+                            is_ui_request,
+                            UiProgressStage::Specification,
+                            UiProgressStatus::Completed,
+                            "Specification review found details that need your input.",
+                            None,
+                            None,
+                        );
                         Ok(RunOutcome::Blocked { questions })
                     }
                     SpecIndicatorResult::Created { specification } => {
                         let path = session
                             .write_spec(&specification)
                             .context("could not save the indicator specification")?;
+                        api::report_ui_progress(
+                            is_ui_request,
+                            UiProgressStage::Specification,
+                            UiProgressStatus::Completed,
+                            "Technical specification created and saved.",
+                            None,
+                            None,
+                        );
+                        if is_ui_request
+                            && let Err(error) = api::emit_ui_event(&api::UiEvent::SpecificationCreated {
+                                message: "Technical specification created.".to_owned(),
+                                session_id: session.id(),
+                                path: path.to_string_lossy().replace('\\', "/"),
+                                specification: specification.clone(),
+                            })
+                        {
+                            eprintln!(
+                                "[indicator-agent] could not send specification to the UI: {error:#}"
+                            );
+                        }
                         let implementation_directory = session
                             .prepare_indicator_dir()
                             .context("could not prepare the indicator implementation directory")?;
 
+                        if memory_config.implementation_memory_enabled {
+                            api::report_ui_progress(
+                                is_ui_request,
+                                UiProgressStage::MemoryLookup,
+                                UiProgressStatus::Started,
+                                "Checking for a reusable prior implementation…",
+                                None,
+                                None,
+                            );
+                        }
                         let implementation_memory =
                             open_implementation_memory(memory_config, session).await;
+                        let mut memory_status_message = None;
                         let memory_reference = if let Some(memory) = &implementation_memory {
                             match memory.retrieve(&specification, session).await {
-                                Ok(Some(candidate)) => Some(candidate.prompt_reference()),
-                                Ok(None) => None,
+                                Ok(Some(candidate)) => {
+                                    memory_status_message =
+                                        Some("Found a prior implementation reference.".to_owned());
+                                    Some(candidate.prompt_reference())
+                                }
+                                Ok(None) => {
+                                    memory_status_message =
+                                        Some("No prior implementation reference was found.".to_owned());
+                                    None
+                                }
                                 Err(error) => {
                                     eprintln!(
                                         "[indicator-agent] implementation memory retrieval failed; continuing without a reference: {error:#}"
@@ -123,20 +209,40 @@ pub(crate) async fn run(
                                         None,
                                         Some(format!("{error:#}")),
                                     );
+                                    memory_status_message = Some(
+                                        "Prior implementation lookup was unavailable; continuing without it."
+                                            .to_owned(),
+                                    );
                                     None
                                 }
                             }
                         } else {
+                            if memory_config.implementation_memory_enabled {
+                                memory_status_message = Some(
+                                    "Prior implementation lookup was unavailable; continuing without it."
+                                        .to_owned(),
+                                );
+                            }
                             None
                         };
 
+                        if let Some(message) = memory_status_message {
+                            api::report_ui_progress(
+                                is_ui_request,
+                                UiProgressStage::MemoryLookup,
+                                UiProgressStatus::Completed,
+                                message,
+                                None,
+                                None,
+                            );
+                        }
                         api::report_ui_progress(
                             is_ui_request,
-                            if memory_reference.is_some() {
-                                "Prior implementation found. Starting implementation…"
-                            } else {
-                                "Specification saved. Starting implementation…"
-                            },
+                            UiProgressStage::Implementation,
+                            UiProgressStatus::Started,
+                            "Building the indicator calculation, visuals, and tests…",
+                            None,
+                            None,
                         );
                         let spec_builder_result = spec_builder::build(
                             opencode_server,
@@ -144,13 +250,24 @@ pub(crate) async fn run(
                             &path,
                             &implementation_directory,
                             memory_reference,
-                            is_ui_request,
                         )
                         .await
                         .context("specBuilder could not implement the specification")?;
                         api::report_ui_progress(
                             is_ui_request,
-                            "Implementation created. Building the compiler contract…",
+                            UiProgressStage::Implementation,
+                            UiProgressStatus::Completed,
+                            "Indicator implementation created.",
+                            None,
+                            None,
+                        );
+                        api::report_ui_progress(
+                            is_ui_request,
+                            UiProgressStage::ContractComposition,
+                            UiProgressStatus::Started,
+                            "Preparing to combine calculation and visual behavior…",
+                            Some(1),
+                            Some(2),
                         );
                         eprintln!("[indicator-agent] master dispatching to contractBuilder");
                         let ContractBuilderResult {
@@ -167,8 +284,24 @@ pub(crate) async fn run(
                         )
                         .await
                         .context("contractBuilder could not create a compiler-valid contract")?;
+                        api::report_ui_progress(
+                            is_ui_request,
+                            UiProgressStage::ContractComposition,
+                            UiProgressStatus::Completed,
+                            "Compiler contract created.",
+                            None,
+                            None,
+                        );
 
                         if let Some(memory) = implementation_memory {
+                            api::report_ui_progress(
+                                is_ui_request,
+                                UiProgressStage::MemoryStorage,
+                                UiProgressStatus::Started,
+                                "Saving the validated implementation for future reference…",
+                                None,
+                                None,
+                            );
                             if let Err(error) = memory
                                 .store_compiler_validated(
                                     &specification,
@@ -188,6 +321,23 @@ pub(crate) async fn run(
                                     Some("validation=contract_compiled_tests_not_run".to_owned()),
                                     None,
                                     Some(format!("{error:#}")),
+                                );
+                                api::report_ui_progress(
+                                    is_ui_request,
+                                    UiProgressStage::MemoryStorage,
+                                    UiProgressStatus::Completed,
+                                    "Implementation was generated; the reusable reference could not be saved.",
+                                    None,
+                                    None,
+                                );
+                            } else {
+                                api::report_ui_progress(
+                                    is_ui_request,
+                                    UiProgressStage::MemoryStorage,
+                                    UiProgressStatus::Completed,
+                                    "Validated implementation saved for future reference.",
+                                    None,
+                                    None,
                                 );
                             }
                         }

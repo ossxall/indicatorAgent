@@ -1,5 +1,5 @@
 use crate::{
-    api,
+    api::{self, UiProgressStage, UiProgressStatus},
     config::OpenCodeServerConfig,
     connectors::{OpenCodeBuildResult, compose_contract_with_opencode},
     session::SessionLogger,
@@ -187,11 +187,15 @@ async fn build_inner(
 
         api::report_ui_progress(
             is_ui_request,
+            UiProgressStage::ContractComposition,
+            UiProgressStatus::Updated,
             if attempt == 1 {
                 "Combining calculation and visual behavior…"
             } else {
                 "Correcting the indicator contract…"
             },
+            Some(attempt),
+            Some(MAX_COMPOSITION_ATTEMPTS),
         );
         eprintln!(
             "[indicator-agent] master dispatched contractBuilder to OpenCode (attempt={attempt}, output={implementation_relative})"
@@ -213,8 +217,24 @@ async fn build_inner(
                 contract_path.display()
             )
         })?;
+        api::report_ui_progress(
+            is_ui_request,
+            UiProgressStage::ContractValidation,
+            UiProgressStatus::Started,
+            "Validating the generated contract…",
+            Some(attempt),
+            Some(MAX_COMPOSITION_ATTEMPTS),
+        );
         match compile_contract(&compiler_directory, &source).await? {
             CompilerOutcome::Valid => {
+                api::report_ui_progress(
+                    is_ui_request,
+                    UiProgressStage::ContractValidation,
+                    UiProgressStatus::Completed,
+                    "Contract passed compiler validation.",
+                    Some(attempt),
+                    Some(MAX_COMPOSITION_ATTEMPTS),
+                );
                 return Ok(ContractBuilderResult {
                     contract_path,
                     opencode_session_id: build.session_id,
@@ -224,6 +244,22 @@ async fn build_inner(
             }
             CompilerOutcome::Invalid(errors) => {
                 compiler_diagnostics = bound_diagnostics(errors);
+                api::report_ui_progress(
+                    is_ui_request,
+                    UiProgressStage::ContractValidation,
+                    if attempt < MAX_COMPOSITION_ATTEMPTS {
+                        UiProgressStatus::Updated
+                    } else {
+                        UiProgressStatus::Failed
+                    },
+                    if attempt < MAX_COMPOSITION_ATTEMPTS {
+                        "Compiler found issues; preparing a contract correction…"
+                    } else {
+                        "The contract did not pass compiler validation after the final attempt."
+                    },
+                    Some(attempt),
+                    Some(MAX_COMPOSITION_ATTEMPTS),
+                );
                 session.record(
                     "contractBuilder",
                     "compiler_rejected",
