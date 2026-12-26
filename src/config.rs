@@ -103,7 +103,7 @@ impl Default for ChatConfig {
         Self {
             provider: None,
             model: None,
-            timeout_seconds: 300,
+            timeout_seconds: 600,
             token_budgets: TokenBudgets::default(),
         }
     }
@@ -113,7 +113,7 @@ impl Default for TokenBudgets {
     fn default() -> Self {
         Self {
             default_max_output_tokens: 8_192,
-            spec_indicator_max_output_tokens: 16_384,
+            spec_indicator_max_output_tokens: 32_768,
             babel_agent_max_output_tokens: 16_384,
             default_reasoning_max_tokens: 4_096,
             retry_reasoning_max_tokens: 1_024,
@@ -498,10 +498,10 @@ mod tests {
     }
 
     #[test]
-    fn chat_timeout_defaults_to_five_minutes() {
+    fn chat_timeout_defaults_to_ten_minutes() {
         let config: FileConfig = serde_yaml_ng::from_str("{}").unwrap();
 
-        assert_eq!(config.chat.timeout_seconds, 300);
+        assert_eq!(config.chat.timeout_seconds, 600);
     }
 
     #[test]
