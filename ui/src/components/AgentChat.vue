@@ -77,7 +77,6 @@ const isStreaming = ref(false)
 const streamStatus = ref('')
 const progressSteps = ref<WorkflowProgress[]>([])
 const streamingMessageId = ref('')
-const connectionStatus = ref('Connecting…')
 const { copy, copied } = useClipboard()
 let activeRequest: AbortController | undefined
 
@@ -133,17 +132,7 @@ const emit = defineEmits<{
   'generated-source': [source: string]
 }>()
 
-onMounted(async () => {
-  restoreChats()
-
-  try {
-    const response = await fetch('/api/health')
-    if (!response.ok) throw new Error(`Agent returned HTTP ${response.status}.`)
-    connectionStatus.value = 'Ready'
-  } catch {
-    connectionStatus.value = 'Unavailable'
-  }
-})
+onMounted(restoreChats)
 
 onBeforeUnmount(() => activeRequest?.abort())
 
@@ -635,10 +624,6 @@ function getProgressStageLabel(stage: ProgressStage): string {
             </div>
           </template>
         </UPopover>
-        <span class="agent-chat-status" :class="{ 'agent-chat-status--streaming': isStreaming }">
-          <span class="agent-chat-status-dot" aria-hidden="true"></span>
-          {{ isStreaming ? 'Working' : connectionStatus }}
-        </span>
       </div>
     </header>
 
@@ -844,26 +829,6 @@ function getProgressStageLabel(stage: ProgressStage): string {
   font-size: 10px;
 }
 
-.agent-chat-status {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  color: var(--text-muted);
-  font-size: 11px;
-}
-
-.agent-chat-status-dot {
-  width: 7px;
-  height: 7px;
-  border-radius: 50%;
-  background: #91d4bd;
-}
-
-.agent-chat-status--streaming .agent-chat-status-dot {
-  background: #e6a23c;
-  animation: agent-status-pulse 1.2s ease-in-out infinite;
-}
-
 .agent-chat-content {
   display: flex;
   min-height: 0;
@@ -1059,12 +1024,6 @@ function getProgressStageLabel(stage: ProgressStage): string {
 .agent-chat-prompt:focus-within {
   border-color: var(--accent);
   box-shadow: 0 0 0 1px var(--accent);
-}
-
-@keyframes agent-status-pulse {
-  50% {
-    opacity: 0.45;
-  }
 }
 
 @keyframes agent-progress-spin {
