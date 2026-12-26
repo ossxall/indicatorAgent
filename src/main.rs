@@ -9,6 +9,10 @@ mod workflow;
 use anyhow::{Context, Result};
 use session::SessionLogger;
 use std::{env, io::Read, time::Instant};
+use tokio::{
+    io::{AsyncBufReadExt, BufReader},
+    sync::watch,
+};
 
 #[tokio::main]
 async fn main() -> Result<()> {
@@ -17,49 +21,157 @@ async fn main() -> Result<()> {
         return api::serve().await;
     }
 
-    let (prompt_override, conversation_context, is_ui_request) =
-        match args.first().map(String::as_str) {
-            Some("__run_chat") => {
-                let mut serialized_request = String::new();
-                std::io::stdin()
-                    .read_to_string(&mut serialized_request)
-                    .context("could not read conversation for internal run")?;
-                let request: api::GenerateRequest = serde_json::from_str(&serialized_request)
+    let (prompt_override, conversation_context, is_ui_request, stop_receiver) = match args
+        .first()
+        .map(String::as_str)
+    {
+        Some("__run_chat") => {
+            let mut stdin = BufReader::new(tokio::io::stdin());
+            let mut serialized_request = String::new();
+            stdin
+                .read_line(&mut serialized_request)
+                .await
+                .context("could not read conversation for internal run")?;
+            let command: api::InternalAgentCommand =
+                serde_json::from_str(serialized_request.trim())
                     .context("could not parse conversation for internal run")?;
-                let current_message = request
-                    .messages
-                    .last()
-                    .context("conversation is empty for internal run")?;
-                if current_message.role != api::MessageRole::User {
-                    anyhow::bail!("latest conversation message must be from the user");
+            let request = match command {
+                api::InternalAgentCommand::Run { request } => request,
+                api::InternalAgentCommand::Stop => {
+                    anyhow::bail!("stop command arrived before the chat request")
                 }
-                (
-                    Some(current_message.content.clone()),
-                    request.messages[..request.messages.len() - 1].to_vec(),
-                    true,
-                )
+            };
+            let current_message = request
+                .messages
+                .last()
+                .context("conversation is empty for internal run")?;
+            if current_message.role != api::MessageRole::User {
+                anyhow::bail!("latest conversation message must be from the user");
             }
-            Some("__run_prompt") => (
-                Some(
-                    args.get(1)
-                        .cloned()
-                        .context("missing prompt for internal run")?,
-                ),
-                Vec::new(),
+            let (stop_sender, stop_receiver) = watch::channel(false);
+            tokio::spawn(async move {
+                let mut line = String::new();
+                loop {
+                    line.clear();
+                    match stdin.read_line(&mut line).await {
+                        Ok(0) => break,
+                        Ok(_) => {
+                            match serde_json::from_str::<api::InternalAgentCommand>(line.trim()) {
+                                Ok(api::InternalAgentCommand::Stop) => {
+                                    let _ = stop_sender.send(true);
+                                    break;
+                                }
+                                Ok(api::InternalAgentCommand::Run { .. }) => eprintln!(
+                                    "[indicator-agent] ignored a second run command on the chat control stream"
+                                ),
+                                Err(error) => eprintln!(
+                                    "[indicator-agent] ignored an invalid chat control command: {error}"
+                                ),
+                            }
+                        }
+                        Err(error) => {
+                            eprintln!(
+                                "[indicator-agent] could not read the chat control stream: {error}"
+                            );
+                            break;
+                        }
+                    }
+                }
+            });
+            (
+                Some(current_message.content.clone()),
+                request.messages[..request.messages.len() - 1].to_vec(),
                 true,
+                Some(stop_receiver),
+            )
+        }
+        Some("__run_prompt") => (
+            Some(
+                args.get(1)
+                    .cloned()
+                    .context("missing prompt for internal run")?,
             ),
-            _ => (None, Vec::new(), false),
-        };
+            Vec::new(),
+            true,
+            None,
+        ),
+        _ => (None, Vec::new(), false, None),
+    };
     let session = SessionLogger::new();
+    let session_control = connectors::OpenCodeSessionControl::default();
     eprintln!("[indicator-agent] starting session {}", session.id());
-    let result = run(
-        &session,
-        prompt_override,
-        &conversation_context,
-        is_ui_request,
-    )
-    .await;
+    let result = match stop_receiver {
+        Some(mut stop_receiver) => tokio::select! {
+            biased;
+            _ = wait_for_stop(&mut stop_receiver) => {
+                match session_control.interrupt_active().await {
+                    Ok(Some(interrupt)) => {
+                        let detail = format!(
+                            "session_id={}, interrupted={}",
+                            interrupt.session_id, interrupt.interrupted
+                        );
+                        eprintln!("[indicator-agent] OpenCode interrupt completed ({detail})");
+                        session.record(
+                            "opencode/interrupt",
+                            "completed",
+                            None,
+                            None,
+                            Some(detail),
+                            None,
+                            None,
+                        );
+                    }
+                    Ok(None) => {
+                        eprintln!("[indicator-agent] no active OpenCode session needed interruption");
+                    }
+                    Err(error) => {
+                        eprintln!(
+                            "[indicator-agent] OpenCode interrupt failed; continuing cancellation: {error:#}"
+                        );
+                        session.record(
+                            "opencode/interrupt",
+                            "failed",
+                            None,
+                            None,
+                            None,
+                            None,
+                            Some(format!("{error:#}")),
+                        );
+                    }
+                }
+                session.record(
+                    "master",
+                    "cancelled",
+                    None,
+                    None,
+                    Some("The user requested that the workflow stop.".to_owned()),
+                    None,
+                    None,
+                );
+                session.record("request", "cancelled", None, None, None, None, None);
+                Ok(workflow::RunOutcome::Cancelled)
+            }
+            result = run(
+                &session,
+                prompt_override,
+                &conversation_context,
+                is_ui_request,
+                &session_control,
+            ) => result,
+        },
+        None => {
+            run(
+                &session,
+                prompt_override,
+                &conversation_context,
+                is_ui_request,
+                &session_control,
+            )
+            .await
+        }
+    };
     let status = match &result {
+        Ok(workflow::RunOutcome::Cancelled) => "cancelled",
         Ok(workflow::RunOutcome::Rejected { .. }) => "rejected",
         Ok(workflow::RunOutcome::Blocked { .. }) => "blocked",
         Ok(workflow::RunOutcome::ContractCreated { .. }) => "succeeded",
@@ -103,6 +215,10 @@ async fn main() -> Result<()> {
 
     if is_ui_request {
         let event = match &result {
+            Ok(workflow::RunOutcome::Cancelled) => api::UiEvent::Cancelled {
+                message: "The agent stopped at your request.".to_owned(),
+                session_id: session.id(),
+            },
             Ok(workflow::RunOutcome::Rejected { reason }) => api::UiEvent::Rejected {
                 message: reason.clone(),
                 session_id: session.id().to_owned(),
@@ -147,11 +263,36 @@ async fn main() -> Result<()> {
     result.map(|_| ())
 }
 
+async fn wait_for_stop(receiver: &mut watch::Receiver<bool>) {
+    loop {
+        if *receiver.borrow_and_update() {
+            return;
+        }
+        if receiver.changed().await.is_err() {
+            std::future::pending::<()>().await;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn wait_for_stop_completes_after_a_stop_command() {
+        let (sender, mut receiver) = watch::channel(false);
+        sender.send(true).unwrap();
+
+        wait_for_stop(&mut receiver).await;
+    }
+}
+
 async fn run(
     session: &SessionLogger,
     prompt_override: Option<String>,
     conversation_context: &[api::ConversationMessage],
     is_ui_request: bool,
+    session_control: &connectors::OpenCodeSessionControl,
 ) -> Result<workflow::RunOutcome> {
     let started = Instant::now();
     session.record("request", "started", None, None, None, None, None);
@@ -276,6 +417,7 @@ async fn run(
         conversation_context,
         is_ui_request,
         session,
+        session_control,
     )
     .await
     .map_err(|error| {
@@ -287,6 +429,21 @@ async fn run(
     })?;
 
     match &outcome {
+        workflow::RunOutcome::Cancelled => {
+            eprintln!(
+                "[indicator-agent] request stopped by the user after {:.1}s",
+                started.elapsed().as_secs_f64()
+            );
+            session.record(
+                "request",
+                "cancelled",
+                None,
+                Some(started.elapsed()),
+                None,
+                None,
+                None,
+            );
+        }
         workflow::RunOutcome::Rejected { reason } => {
             eprintln!(
                 "[indicator-agent] request rejected after {:.1}s",

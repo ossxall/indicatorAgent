@@ -8,6 +8,7 @@ use std::{
     net::{IpAddr, TcpListener},
     path::{Path, PathBuf},
     process::Stdio,
+    sync::{Arc, Mutex},
     time::Duration,
 };
 use tokio::{
@@ -17,6 +18,7 @@ use tokio::{
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(45);
+const INTERRUPT_TIMEOUT: Duration = Duration::from_secs(5);
 const MAX_READY_POLL_INTERVAL: Duration = Duration::from_millis(250);
 
 pub(crate) struct OpenCodeBuildResult {
@@ -80,6 +82,11 @@ struct SessionMessages {
     data: Vec<Value>,
 }
 
+#[derive(Deserialize)]
+struct SessionInterruptResponse {
+    interrupted: bool,
+}
+
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct CreateSessionRequest<'a> {
@@ -119,6 +126,22 @@ struct PromptRequest<'a> {
 struct ManagedServer {
     child: Child,
     stopped: bool,
+}
+
+#[derive(Clone, Default)]
+pub(crate) struct OpenCodeSessionControl {
+    active_session: Arc<Mutex<Option<ActiveOpenCodeSession>>>,
+}
+
+#[derive(Clone)]
+struct ActiveOpenCodeSession {
+    client: ApiClient,
+    session_id: String,
+}
+
+pub(crate) struct OpenCodeInterruptResult {
+    pub(crate) session_id: String,
+    pub(crate) interrupted: bool,
 }
 
 impl ManagedServer {
@@ -375,6 +398,27 @@ impl ApiClient {
         }
     }
 
+    async fn interrupt_session(&self, session_id: &str) -> Result<bool> {
+        let mut endpoint = Url::parse(&format!("{}/", self.base_url))
+            .context("could not construct the OpenCode interrupt URL")?;
+        endpoint
+            .path_segments_mut()
+            .map_err(|_| anyhow::anyhow!("OpenCode server URL cannot accept a session path"))?
+            .extend(["api", "session", session_id, "interrupt"]);
+        endpoint.query_pairs_mut().append_pair("resume", "false");
+
+        let response = self
+            .authenticate(self.client.post(endpoint))
+            .timeout(INTERRUPT_TIMEOUT)
+            .send()
+            .await
+            .context("could not interrupt the active OpenCode session")?;
+        let result: SessionInterruptResponse = self
+            .decode_json(response, "interrupting the active OpenCode session")
+            .await?;
+        Ok(result.interrupted)
+    }
+
     async fn decode_json<T: DeserializeOwned>(
         &self,
         response: Response,
@@ -405,9 +449,60 @@ impl ApiClient {
     }
 }
 
+impl OpenCodeSessionControl {
+    fn register(&self, client: ApiClient, session_id: String) -> Result<()> {
+        let mut active_session = self
+            .active_session
+            .lock()
+            .map_err(|_| anyhow::anyhow!("OpenCode session control lock was poisoned"))?;
+        *active_session = Some(ActiveOpenCodeSession { client, session_id });
+        Ok(())
+    }
+
+    fn clear(&self, session_id: &str) -> Result<()> {
+        let mut active_session = self
+            .active_session
+            .lock()
+            .map_err(|_| anyhow::anyhow!("OpenCode session control lock was poisoned"))?;
+        if active_session
+            .as_ref()
+            .is_some_and(|active| active.session_id == session_id)
+        {
+            *active_session = None;
+        }
+        Ok(())
+    }
+
+    pub(crate) async fn interrupt_active(&self) -> Result<Option<OpenCodeInterruptResult>> {
+        let active_session = self
+            .active_session
+            .lock()
+            .map_err(|_| anyhow::anyhow!("OpenCode session control lock was poisoned"))?
+            .clone();
+        let Some(active_session) = active_session else {
+            return Ok(None);
+        };
+        let interrupted = active_session
+            .client
+            .interrupt_session(&active_session.session_id)
+            .await
+            .with_context(|| {
+                format!(
+                    "could not interrupt OpenCode session {}",
+                    active_session.session_id
+                )
+            })?;
+        Ok(Some(OpenCodeInterruptResult {
+            session_id: active_session.session_id,
+            interrupted,
+        }))
+    }
+}
+
 pub(crate) async fn implement_with_opencode(
     config: &OpenCodeServerConfig,
     session: &SessionLogger,
+    session_control: &OpenCodeSessionControl,
     project_root: &Path,
     output_directory: &Path,
     workflow_session_id: &str,
@@ -421,6 +516,7 @@ pub(crate) async fn implement_with_opencode(
         workflow_session_id,
         prompt,
         OpenCodeTask::SpecBuilder,
+        session_control,
     )
     .await
 }
@@ -428,6 +524,7 @@ pub(crate) async fn implement_with_opencode(
 pub(crate) async fn compose_contract_with_opencode(
     config: &OpenCodeServerConfig,
     session: &SessionLogger,
+    session_control: &OpenCodeSessionControl,
     project_root: &Path,
     output_directory: &Path,
     workflow_session_id: &str,
@@ -441,6 +538,7 @@ pub(crate) async fn compose_contract_with_opencode(
         workflow_session_id,
         prompt,
         OpenCodeTask::ContractBuilder,
+        session_control,
     )
     .await
 }
@@ -453,6 +551,7 @@ async fn run_opencode(
     workflow_session_id: &str,
     prompt: &str,
     task: OpenCodeTask,
+    session_control: &OpenCodeSessionControl,
 ) -> Result<OpenCodeBuildResult> {
     let model = parse_model_reference(&config.model)?;
     let project_root = project_root
@@ -501,6 +600,7 @@ async fn run_opencode(
                 task,
             )
             .await?;
+        session_control.register(client.clone(), opencode_session_id.clone())?;
         session.record(
             task.stage(),
             "opencode_session_created",
@@ -514,6 +614,7 @@ async fn run_opencode(
         client.wait_for_session(&opencode_session_id).await?;
         client.verify_session(&opencode_session_id).await?;
         let generated_files = validate_generated_files(&project_root, &output_directory, task)?;
+        session_control.clear(&opencode_session_id)?;
 
         Ok(OpenCodeBuildResult {
             session_id: opencode_session_id,
@@ -749,16 +850,18 @@ mod tests {
     use super::*;
     use axum::{
         Json, Router,
-        extract::{Path as AxumPath, State},
+        extract::{Path as AxumPath, Query, State},
         routing::{get, post},
     };
     use serde_json::json;
-    use std::sync::Arc;
+    use std::{collections::HashMap, sync::Arc};
     use tokio::{net::TcpListener, sync::Mutex};
 
     #[derive(Clone)]
     struct MockState {
         create_request: Arc<Mutex<Option<Value>>>,
+        interrupt_request: Arc<Mutex<Option<(String, Option<String>)>>>,
+        interrupt_result: bool,
     }
 
     async fn mock_server_info() -> Json<Value> {
@@ -799,10 +902,21 @@ mod tests {
         }))
     }
 
+    async fn mock_interrupt(
+        AxumPath(session_id): AxumPath<String>,
+        Query(query): Query<HashMap<String, String>>,
+        State(state): State<MockState>,
+    ) -> Json<Value> {
+        *state.interrupt_request.lock().await = Some((session_id, query.get("resume").cloned()));
+        Json(json!({"interrupted": state.interrupt_result}))
+    }
+
     #[tokio::test]
     async fn runs_a_build_session_and_limits_edits_to_the_session_output() {
         let state = MockState {
             create_request: Arc::new(Mutex::new(None)),
+            interrupt_request: Arc::new(Mutex::new(None)),
+            interrupt_result: false,
         };
         let app = Router::new()
             .route("/api/info", get(mock_server_info))
@@ -814,6 +928,7 @@ mod tests {
             )
             .route("/api/session/{session_id}", get(mock_session))
             .route("/api/session/{session_id}/message", get(mock_messages))
+            .route("/api/session/{session_id}/interrupt", post(mock_interrupt))
             .with_state(state.clone());
         let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
         let address = listener.local_addr().unwrap();
@@ -849,9 +964,11 @@ mod tests {
             startup_timeout_seconds: 5,
         };
 
+        let session_control = OpenCodeSessionControl::default();
         let result = implement_with_opencode(
             &config,
             &SessionLogger::new(),
+            &session_control,
             project_root.path(),
             &output_directory,
             "run-1",
@@ -904,6 +1021,7 @@ mod tests {
         let contract_result = compose_contract_with_opencode(
             &config,
             &SessionLogger::new(),
+            &session_control,
             project_root.path(),
             &output_directory,
             "run-1",
@@ -912,6 +1030,20 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(contract_result.session_id, "ses_test");
+        assert!(session_control.active_session.lock().unwrap().is_none());
+
+        let client =
+            ApiClient::new(&format!("http://{address}"), None, Duration::from_secs(30)).unwrap();
+        session_control
+            .register(client, "ses_test".to_owned())
+            .unwrap();
+        let interrupt = session_control.interrupt_active().await.unwrap().unwrap();
+        assert_eq!(interrupt.session_id, "ses_test");
+        assert!(!interrupt.interrupted);
+        assert_eq!(
+            state.interrupt_request.lock().await.as_ref(),
+            Some(&("ses_test".to_owned(), Some("false".to_owned())))
+        );
 
         let contract_request = state.create_request.lock().await.clone().unwrap();
         let contract_permissions = contract_request["permissions"].as_array().unwrap();

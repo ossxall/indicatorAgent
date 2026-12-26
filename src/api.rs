@@ -13,12 +13,15 @@ use axum::{
 };
 use futures_util::stream;
 use serde::{Deserialize, Serialize};
-use std::{convert::Infallible, io::Write, path::PathBuf, process::Stdio, time::Duration};
+use std::{
+    collections::HashMap, convert::Infallible, io::Write, path::PathBuf, process::Stdio, sync::Arc,
+    time::Duration,
+};
 use tokio::{
     io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
     net::TcpListener,
     process::Command,
-    sync::mpsc,
+    sync::{Mutex, mpsc, oneshot},
 };
 
 const API_ADDRESS: &str = "127.0.0.1:3001";
@@ -27,9 +30,12 @@ const MAX_PROMPT_CHARACTERS: usize = 12_000;
 const MAX_CONVERSATION_CHARACTERS: usize = 60_000;
 const MAX_CONVERSATION_MESSAGES: usize = 100;
 
+type StopAcknowledgement = oneshot::Sender<std::result::Result<(), String>>;
+
 #[derive(Clone)]
 struct ApiState {
     sessions_dir: PathBuf,
+    active_requests: Arc<Mutex<HashMap<String, mpsc::UnboundedSender<StopAcknowledgement>>>>,
 }
 
 #[derive(Clone, Copy, Deserialize, Serialize, PartialEq, Eq)]
@@ -56,7 +62,15 @@ pub(crate) struct ConversationMessage {
 
 #[derive(Deserialize, Serialize)]
 pub(crate) struct GenerateRequest {
+    pub(crate) request_id: String,
     pub(crate) messages: Vec<ConversationMessage>,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub(crate) enum InternalAgentCommand {
+    Run { request: GenerateRequest },
+    Stop,
 }
 
 #[derive(Serialize)]
@@ -98,6 +112,10 @@ pub(crate) enum UiEvent {
         message: String,
         session_id: String,
     },
+    Cancelled {
+        message: String,
+        session_id: String,
+    },
     Error {
         message: String,
         session_id: Option<String>,
@@ -134,6 +152,7 @@ impl UiEvent {
             Self::Completed { .. }
                 | Self::Blocked { .. }
                 | Self::Rejected { .. }
+                | Self::Cancelled { .. }
                 | Self::Error { .. }
         )
     }
@@ -184,12 +203,14 @@ pub(crate) async fn serve() -> Result<()> {
     let app = Router::new()
         .route("/api/health", get(|| async { StatusCode::NO_CONTENT }))
         .route("/api/chat", post(generate_indicator))
+        .route("/api/chat/{request_id}/stop", post(stop_indicator))
         .route(
             "/sessions/{session_id}/timeline.html",
             get(session_timeline),
         )
         .with_state(ApiState {
             sessions_dir: repo_root.join("sessions"),
+            active_requests: Arc::new(Mutex::new(HashMap::new())),
         });
 
     let listener = TcpListener::bind(API_ADDRESS)
@@ -202,8 +223,16 @@ pub(crate) async fn serve() -> Result<()> {
 }
 
 async fn generate_indicator(
+    State(state): State<ApiState>,
     Json(request): Json<GenerateRequest>,
 ) -> Result<Response, (StatusCode, Json<GenerateResponse>)> {
+    if !valid_request_id(&request.request_id) {
+        return Err(api_error(
+            StatusCode::BAD_REQUEST,
+            "The chat request identifier is invalid.",
+        ));
+    }
+
     if request.messages.is_empty() || request.messages.len() > MAX_CONVERSATION_MESSAGES {
         return Err(api_error(
             StatusCode::BAD_REQUEST,
@@ -254,13 +283,15 @@ async fn generate_indicator(
         conversation_characters
     );
 
-    let serialized_request = serde_json::to_string(&request).map_err(|error| {
-        eprintln!("[indicator-agent] could not serialize the conversation: {error}");
-        api_error(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "The conversation could not be prepared for the indicator agent.",
-        )
-    })?;
+    let request_id = request.request_id.clone();
+    let serialized_request = serde_json::to_string(&InternalAgentCommand::Run { request })
+        .map_err(|error| {
+            eprintln!("[indicator-agent] could not serialize the conversation: {error}");
+            api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "The conversation could not be prepared for the indicator agent.",
+            )
+        })?;
     let executable = std::env::current_exe().map_err(|error| {
         eprintln!("[indicator-agent] could not locate the agent executable: {error}");
         api_error(
@@ -285,7 +316,13 @@ async fn generate_indicator(
         })?;
 
     let mut stdin = child.stdin.take().expect("child stdin is piped");
-    if let Err(error) = stdin.write_all(serialized_request.as_bytes()).await {
+    if let Err(error) = async {
+        stdin.write_all(serialized_request.as_bytes()).await?;
+        stdin.write_all(b"\n").await?;
+        stdin.flush().await
+    }
+    .await
+    {
         let _ = child.start_kill();
         eprintln!("[indicator-agent] could not send conversation to agent: {error}");
         return Err(api_error(
@@ -293,7 +330,42 @@ async fn generate_indicator(
             "The conversation could not be sent to the indicator agent.",
         ));
     }
-    drop(stdin);
+    let (stop_sender, mut stop_receiver) = mpsc::unbounded_channel::<StopAcknowledgement>();
+    {
+        let mut active_requests = state.active_requests.lock().await;
+        if active_requests.contains_key(&request_id) {
+            let _ = child.start_kill();
+            return Err(api_error(
+                StatusCode::CONFLICT,
+                "A chat request with this identifier is already active.",
+            ));
+        }
+        active_requests.insert(request_id.clone(), stop_sender);
+    }
+    let input_task = tokio::spawn(async move {
+        if let Some(acknowledgement) = stop_receiver.recv().await {
+            let stop_command = match serde_json::to_vec(&InternalAgentCommand::Stop) {
+                Ok(command) => command,
+                Err(error) => {
+                    eprintln!("[indicator-agent] could not encode stop command: {error}");
+                    let _ = acknowledgement.send(Err(error.to_string()));
+                    return;
+                }
+            };
+            let write_result = async {
+                stdin.write_all(&stop_command).await?;
+                stdin.write_all(b"\n").await?;
+                stdin.flush().await
+            }
+            .await;
+            if let Err(error) = write_result {
+                eprintln!("[indicator-agent] could not send stop command to master: {error}");
+                let _ = acknowledgement.send(Err(error.to_string()));
+            } else {
+                let _ = acknowledgement.send(Ok(()));
+            }
+        }
+    });
 
     let stdout = child.stdout.take().expect("child stdout is piped");
     let mut stderr = BufReader::new(child.stderr.take().expect("child stderr is piped"));
@@ -348,15 +420,24 @@ async fn generate_indicator(
     });
 
     let task_sender = sender.clone();
+    let task_state = state.clone();
+    let task_request_id = request_id.clone();
     tokio::spawn(async move {
         let status = tokio::select! {
             status = child.wait() => status,
             _ = task_sender.closed() => {
+                task_state.active_requests.lock().await.remove(&task_request_id);
                 let _ = child.kill().await;
                 let _ = child.wait().await;
                 return;
             }
         };
+        task_state
+            .active_requests
+            .lock()
+            .await
+            .remove(&task_request_id);
+        let _ = input_task.await;
         let terminal_seen = match stdout_task.await {
             Ok(result) => result,
             Err(error) => {
@@ -402,6 +483,34 @@ async fn generate_indicator(
         .into_response())
 }
 
+async fn stop_indicator(
+    State(state): State<ApiState>,
+    AxumPath(request_id): AxumPath<String>,
+) -> StatusCode {
+    if !valid_request_id(&request_id) {
+        return StatusCode::BAD_REQUEST;
+    }
+
+    let stop_sender = state.active_requests.lock().await.get(&request_id).cloned();
+    match stop_sender {
+        Some(stop_sender) => {
+            let (acknowledgement, response) = oneshot::channel();
+            if stop_sender.send(acknowledgement).is_err() {
+                return StatusCode::INTERNAL_SERVER_ERROR;
+            }
+            match response.await {
+                Ok(Ok(())) => StatusCode::ACCEPTED,
+                Ok(Err(error)) => {
+                    eprintln!("[indicator-agent] stop command delivery failed: {error}");
+                    StatusCode::INTERNAL_SERVER_ERROR
+                }
+                Err(_) => StatusCode::INTERNAL_SERVER_ERROR,
+            }
+        }
+        None => StatusCode::NO_CONTENT,
+    }
+}
+
 fn should_emit_missing_result_error(terminal_seen: bool) -> bool {
     !terminal_seen
 }
@@ -442,6 +551,14 @@ fn valid_session_id(session_id: &str) -> bool {
             .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
 }
 
+fn valid_request_id(request_id: &str) -> bool {
+    !request_id.is_empty()
+        && request_id.len() <= 128
+        && request_id
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -449,13 +566,64 @@ mod tests {
     #[test]
     fn conversation_messages_preserve_their_roles() {
         let request: GenerateRequest = serde_json::from_str(
-            r#"{"messages":[{"role":"user","content":"first"},{"role":"assistant","content":"reply"},{"role":"user","content":"follow-up"}]}"#,
+            r#"{"request_id":"test-request","messages":[{"role":"user","content":"first"},{"role":"assistant","content":"reply"},{"role":"user","content":"follow-up"}]}"#,
         )
         .unwrap();
 
         assert_eq!(request.messages[0].role.as_str(), "user");
         assert_eq!(request.messages[1].role.as_str(), "assistant");
         assert_eq!(request.messages[2].content, "follow-up");
+        assert_eq!(request.request_id, "test-request");
+    }
+
+    #[test]
+    fn internal_agent_commands_are_line_protocol_messages() {
+        let run_command = InternalAgentCommand::Run {
+            request: GenerateRequest {
+                request_id: "request-123".to_owned(),
+                messages: vec![ConversationMessage {
+                    role: MessageRole::User,
+                    content: "Create an indicator".to_owned(),
+                }],
+            },
+        };
+        let run_json = serde_json::to_value(run_command).unwrap();
+        assert_eq!(run_json["type"], "run");
+        assert_eq!(run_json["request"]["request_id"], "request-123");
+
+        let stop_json = serde_json::to_value(InternalAgentCommand::Stop).unwrap();
+        assert_eq!(stop_json["type"], "stop");
+    }
+
+    #[test]
+    fn request_ids_are_limited_to_safe_path_characters() {
+        assert!(valid_request_id("request-123"));
+        assert!(!valid_request_id(""));
+        assert!(!valid_request_id("request/123"));
+    }
+
+    #[tokio::test]
+    async fn stop_endpoint_forwards_stop_to_the_active_master() {
+        let state = ApiState {
+            sessions_dir: PathBuf::new(),
+            active_requests: Arc::new(Mutex::new(HashMap::new())),
+        };
+        let (stop_sender, mut stop_receiver) = mpsc::unbounded_channel::<StopAcknowledgement>();
+        state
+            .active_requests
+            .lock()
+            .await
+            .insert("request-123".to_owned(), stop_sender);
+
+        let stop_task = tokio::spawn(stop_indicator(
+            State(state),
+            AxumPath("request-123".to_owned()),
+        ));
+        let acknowledgement = stop_receiver.recv().await.unwrap();
+        acknowledgement.send(Ok(())).unwrap();
+        let status = stop_task.await.unwrap();
+
+        assert_eq!(status, StatusCode::ACCEPTED);
     }
 
     #[test]
@@ -488,6 +656,13 @@ mod tests {
                 session_id: "test-session".to_owned(),
                 path: "sessions/test-session/spec.md".to_owned(),
                 specification: "# RSI".to_owned(),
+            }
+            .is_terminal()
+        );
+        assert!(
+            UiEvent::Cancelled {
+                message: "Stopped.".to_owned(),
+                session_id: "test-session".to_owned(),
             }
             .is_terminal()
         );

@@ -4,7 +4,8 @@ mod openrouter;
 
 pub(crate) use opencode::EmbeddingClient;
 pub(crate) use opencode_server::{
-    OpenCodeBuildResult, compose_contract_with_opencode, implement_with_opencode,
+    OpenCodeBuildResult, OpenCodeSessionControl, compose_contract_with_opencode,
+    implement_with_opencode,
 };
 
 use crate::{config::ChatConfig, session::SessionLogger};

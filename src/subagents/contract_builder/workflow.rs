@@ -1,7 +1,7 @@
 use crate::{
     api::{self, UiProgressStage, UiProgressStatus},
     config::OpenCodeServerConfig,
-    connectors::{OpenCodeBuildResult, compose_contract_with_opencode},
+    connectors::{OpenCodeBuildResult, OpenCodeSessionControl, compose_contract_with_opencode},
     session::SessionLogger,
 };
 use anyhow::{Context, Result, bail};
@@ -56,6 +56,7 @@ pub(crate) struct ContractBuilderResult {
 pub(crate) async fn build(
     config: &OpenCodeServerConfig,
     session: &SessionLogger,
+    session_control: &OpenCodeSessionControl,
     specification_path: &Path,
     implementation_directory: &Path,
     is_ui_request: bool,
@@ -79,6 +80,7 @@ pub(crate) async fn build(
     let result = build_inner(
         config,
         session,
+        session_control,
         &workflow_session_id,
         specification_path,
         implementation_directory,
@@ -119,6 +121,7 @@ pub(crate) async fn build(
 async fn build_inner(
     config: &OpenCodeServerConfig,
     session: &SessionLogger,
+    session_control: &OpenCodeSessionControl,
     workflow_session_id: &str,
     specification_path: &Path,
     implementation_directory: &Path,
@@ -203,6 +206,7 @@ async fn build_inner(
         let build = compose_contract_with_opencode(
             config,
             session,
+            session_control,
             &project_root,
             &implementation_directory,
             workflow_session_id,

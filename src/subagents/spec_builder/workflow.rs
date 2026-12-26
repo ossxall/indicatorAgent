@@ -1,6 +1,6 @@
 use crate::{
     config::OpenCodeServerConfig,
-    connectors::{OpenCodeBuildResult, implement_with_opencode},
+    connectors::{OpenCodeBuildResult, OpenCodeSessionControl, implement_with_opencode},
     session::SessionLogger,
 };
 use anyhow::{Context, Result, bail};
@@ -30,6 +30,7 @@ pub(crate) struct SpecBuilderResult {
 pub(crate) async fn build(
     config: &OpenCodeServerConfig,
     session: &SessionLogger,
+    session_control: &OpenCodeSessionControl,
     specification_path: &Path,
     implementation_directory: &Path,
     prior_implementation_reference: Option<String>,
@@ -55,6 +56,7 @@ pub(crate) async fn build(
     let result = build_inner(
         config,
         session,
+        session_control,
         &workflow_session_id,
         specification_path,
         implementation_directory,
@@ -94,6 +96,7 @@ pub(crate) async fn build(
 async fn build_inner(
     config: &OpenCodeServerConfig,
     session: &SessionLogger,
+    session_control: &OpenCodeSessionControl,
     workflow_session_id: &str,
     specification_path: &Path,
     implementation_directory: &Path,
@@ -155,6 +158,7 @@ async fn build_inner(
     } = implement_with_opencode(
         config,
         session,
+        session_control,
         &project_root,
         &implementation_directory,
         workflow_session_id,

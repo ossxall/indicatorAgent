@@ -64,6 +64,7 @@ type AgentStreamEvent =
     }
   | { type: 'blocked'; message: string; session_id: string }
   | { type: 'rejected'; message: string; session_id: string }
+  | { type: 'cancelled'; message: string; session_id: string }
   | { type: 'error'; message: string; session_id: string | null }
 
 interface ApiError {
@@ -81,6 +82,8 @@ const activeChatId = ref('')
 const isHistoryOpen = ref(false)
 const isHealthModalOpen = ref(false)
 const isStreaming = ref(false)
+const isStopping = ref(false)
+const isStopAvailable = ref(false)
 const streamStatus = ref('')
 const progressSteps = ref<WorkflowProgress[]>([])
 const streamingMessageId = ref('')
@@ -89,6 +92,7 @@ const agentHealthLastCheckedAt = ref<number | null>(null)
 const agentHealthError = ref('')
 const { copy, copied } = useClipboard()
 let activeRequest: AbortController | undefined
+let activeRequestId = ''
 let healthPollInterval: number | undefined
 let healthRequest: AbortController | undefined
 let promptHistorySaveTimer: number | undefined
@@ -180,7 +184,7 @@ onMounted(() => {
 })
 
 onBeforeUnmount(() => {
-  activeRequest?.abort()
+  if (!isStopping.value) activeRequest?.abort()
   if (healthPollInterval !== undefined) window.clearInterval(healthPollInterval)
   healthRequest?.abort()
   healthRequest = undefined
@@ -512,10 +516,15 @@ async function submitMessage(): Promise<void> {
   saveActiveChat()
   input.value = ''
   isStreaming.value = true
+  isStopping.value = false
+  isStopAvailable.value = false
   streamStatus.value = 'Starting the agent…'
   progressSteps.value = []
   streamingMessageId.value = crypto.randomUUID()
-  activeRequest = new AbortController()
+  const request = new AbortController()
+  const requestId = crypto.randomUUID()
+  activeRequest = request
+  activeRequestId = requestId
   let terminalEventReceived = false
 
   try {
@@ -526,9 +535,10 @@ async function submitMessage(): Promise<void> {
         'content-type': 'application/json',
       },
       body: JSON.stringify({
+        request_id: requestId,
         messages: getAgentConversation(),
       }),
-      signal: activeRequest.signal,
+      signal: request.signal,
     })
 
     if (!response.ok) {
@@ -542,8 +552,11 @@ async function submitMessage(): Promise<void> {
       throw new Error(message)
     }
     if (!response.body) throw new Error('Agent response did not include a stream.')
+    isStopAvailable.value = true
 
     await readServerSentEvents(response.body, (event) => {
+      if (terminalEventReceived) return
+
       switch (event.type) {
         case 'progress':
           applyProgressEvent(event)
@@ -555,6 +568,7 @@ async function submitMessage(): Promise<void> {
             event.source ?? undefined,
             event.session_id,
           )
+          finishAgentTurn()
           break
         case 'specification_created':
           appendAssistantSpecification(
@@ -566,14 +580,22 @@ async function submitMessage(): Promise<void> {
         case 'blocked':
           terminalEventReceived = true
           appendAssistantMessage(`BLOCKED: ${event.message}`, undefined, event.session_id)
+          finishAgentTurn()
           break
         case 'rejected':
           terminalEventReceived = true
           appendAssistantMessage(event.message, undefined, event.session_id)
+          finishAgentTurn()
+          break
+        case 'cancelled':
+          terminalEventReceived = true
+          appendAssistantMessage(event.message, undefined, event.session_id)
+          finishAgentTurn()
           break
         case 'error':
           terminalEventReceived = true
           appendAssistantMessage(event.message, undefined, event.session_id ?? undefined)
+          finishAgentTurn()
           break
       }
     })
@@ -583,15 +605,49 @@ async function submitMessage(): Promise<void> {
       )
     }
   } catch (error) {
-    if (!(error instanceof DOMException && error.name === 'AbortError')) {
+    if (
+      !terminalEventReceived &&
+      !(error instanceof DOMException && error.name === 'AbortError')
+    ) {
       appendAssistantMessage(`Could not complete the request: ${errorMessage(error)}`)
     }
   } finally {
-    isStreaming.value = false
-    streamStatus.value = ''
-    streamingMessageId.value = ''
-    activeRequest = undefined
+    if (activeRequest === request) {
+      finishAgentTurn()
+      activeRequest = undefined
+    }
   }
+}
+
+async function stopAgent(): Promise<void> {
+  const requestId = activeRequestId
+  if (!isStreaming.value || !isStopAvailable.value || !requestId || isStopping.value) return
+
+  isStopping.value = true
+  streamStatus.value = 'Sending stop command to the agent…'
+  try {
+    const response = await fetch(`/api/chat/${encodeURIComponent(requestId)}/stop`, {
+      method: 'POST',
+    })
+    if (!response.ok) {
+      throw new Error(`Stop command returned HTTP ${response.status}.`)
+    }
+  } catch (error) {
+    if (activeRequestId !== requestId) return
+
+    isStopping.value = false
+    streamStatus.value = 'The stop command could not be sent.'
+    appendAssistantMessage(`Could not stop the agent: ${errorMessage(error)}`)
+  }
+}
+
+function finishAgentTurn(): void {
+  isStreaming.value = false
+  isStopping.value = false
+  isStopAvailable.value = false
+  activeRequestId = ''
+  streamStatus.value = ''
+  streamingMessageId.value = ''
 }
 
 function applyProgressEvent(event: Extract<AgentStreamEvent, { type: 'progress' }>): void {
@@ -600,7 +656,7 @@ function applyProgressEvent(event: Extract<AgentStreamEvent, { type: 'progress' 
       ? ` (Attempt ${event.attempt} of ${event.max_attempts})`
       : ''
   const message = `${event.message}${attemptText}`
-  streamStatus.value = message
+  if (!isStopping.value) streamStatus.value = message
 
   const progress: WorkflowProgress = { ...event, message }
   const existingIndex = progressSteps.value.findIndex((step) => step.stage === event.stage)
@@ -722,6 +778,7 @@ function isAgentStreamEvent(value: unknown): value is AgentStreamEvent {
       )
     case 'blocked':
     case 'rejected':
+    case 'cancelled':
       return typeof event.message === 'string' && typeof event.session_id === 'string'
     case 'error':
       return (
@@ -1016,6 +1073,8 @@ function getProgressStageLabel(stage: ProgressStage): string {
       <UChatPrompt
         v-model="input"
         class="agent-chat-prompt"
+        :status="isStreaming ? 'streaming' : 'ready'"
+        :disabled="isStreaming"
         color="neutral"
         variant="naked"
         placeholder="Message the AI agent..."
@@ -1031,7 +1090,16 @@ function getProgressStageLabel(stage: ProgressStage): string {
             class="agent-chat-submit"
             color="neutral"
             size="xs"
-            :disabled="!input.trim() || isStreaming"
+            :status="isStreaming ? 'streaming' : 'ready'"
+            :disabled="isStreaming ? isStopping || !isStopAvailable : !input.trim()"
+            :aria-label="
+              isStreaming
+                ? isStopping
+                  ? 'Stopping the agent'
+                  : 'Stop the agent'
+                : 'Send message'
+            "
+            @stop="void stopAgent()"
           />
         </template>
       </UChatPrompt>

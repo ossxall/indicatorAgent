@@ -1,7 +1,7 @@
 use crate::{
     api::{self, ConversationMessage, UiProgressStage, UiProgressStatus},
     config::{MemoryConfig, OpenCodeServerConfig},
-    connectors::AiClient,
+    connectors::{AiClient, OpenCodeSessionControl},
     session::SessionLogger,
     subagents::{
         babel_agent,
@@ -16,6 +16,7 @@ use anyhow::{Context, Result};
 use std::{path::PathBuf, time::Instant};
 
 pub(crate) enum RunOutcome {
+    Cancelled,
     Rejected {
         reason: String,
     },
@@ -42,6 +43,7 @@ pub(crate) async fn run(
     conversation_context: &[ConversationMessage],
     is_ui_request: bool,
     session: &SessionLogger,
+    session_control: &OpenCodeSessionControl,
 ) -> Result<RunOutcome> {
     let started = Instant::now();
     session.record(
@@ -247,6 +249,7 @@ pub(crate) async fn run(
                         let spec_builder_result = spec_builder::build(
                             opencode_server,
                             session,
+                            session_control,
                             &path,
                             &implementation_directory,
                             memory_reference,
@@ -278,6 +281,7 @@ pub(crate) async fn run(
                         } = contract_builder::build(
                             opencode_server,
                             session,
+                            session_control,
                             &path,
                             &implementation_directory,
                             is_ui_request,
@@ -359,6 +363,15 @@ pub(crate) async fn run(
     .await;
 
     match &result {
+        Ok(RunOutcome::Cancelled) => session.record(
+            "master",
+            "cancelled",
+            None,
+            Some(started.elapsed()),
+            Some("The user requested that the workflow stop.".to_owned()),
+            None,
+            None,
+        ),
         Ok(RunOutcome::Rejected { reason }) => session.record(
             "master",
             "rejected",
