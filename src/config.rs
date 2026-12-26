@@ -10,6 +10,10 @@ const DEFAULT_EMBEDDING_MODEL: &str = "qwen3-embedding-8b";
 const DEFAULT_EMBEDDING_REVISION: &str = "opencode-current";
 const DEFAULT_EMBEDDING_DIMENSIONS: usize = 4096;
 const DEFAULT_OPENCODE_SERVER_MODEL: &str = "opencode/deepseek-v4.1-flash";
+const DEFAULT_OPENCODE_BINARY: &str = "opencode";
+const DEFAULT_OPENCODE_AGENT: &str = "build";
+const DEFAULT_OPENCODE_TIMEOUT_SECONDS: u64 = 3_600;
+const DEFAULT_OPENCODE_STARTUP_TIMEOUT_SECONDS: u64 = 30;
 
 pub(crate) struct Config {
     pub(crate) chat: ChatConfig,
@@ -63,6 +67,7 @@ pub(crate) struct MemoryConfig {
 struct FileConfig {
     chat: ChatConfig,
     implementation_memory: ImplementationMemoryConfig,
+    opencode_server: OpenCodeServerFileConfig,
 }
 
 #[derive(Debug, Deserialize)]
@@ -71,9 +76,33 @@ struct ImplementationMemoryConfig {
     enabled: bool,
 }
 
+#[derive(Debug, Deserialize)]
+#[serde(default)]
+struct OpenCodeServerFileConfig {
+    url: Option<String>,
+    binary: String,
+    agent: String,
+    model: String,
+    timeout_seconds: u64,
+    startup_timeout_seconds: u64,
+}
+
 impl Default for ImplementationMemoryConfig {
     fn default() -> Self {
         Self { enabled: true }
+    }
+}
+
+impl Default for OpenCodeServerFileConfig {
+    fn default() -> Self {
+        Self {
+            url: None,
+            binary: DEFAULT_OPENCODE_BINARY.to_owned(),
+            agent: DEFAULT_OPENCODE_AGENT.to_owned(),
+            model: DEFAULT_OPENCODE_SERVER_MODEL.to_owned(),
+            timeout_seconds: DEFAULT_OPENCODE_TIMEOUT_SECONDS,
+            startup_timeout_seconds: DEFAULT_OPENCODE_STARTUP_TIMEOUT_SECONDS,
+        }
     }
 }
 
@@ -134,30 +163,52 @@ impl Config {
                 "INDICATOR_AGENT_IMPLEMENTATION_MEMORY_DB must differ from INDICATOR_AGENT_KNOWLEDGE_DB"
             );
         }
-        let opencode_server_url = optional_env_string("INDICATOR_AGENT_OPENCODE_SERVER_URL")?;
+        let opencode_server_url = optional_env_string("INDICATOR_AGENT_OPENCODE_SERVER_URL")?
+            .or(file_config.opencode_server.url.clone());
         let opencode_server_password =
             optional_env_string("INDICATOR_AGENT_OPENCODE_SERVER_PASSWORD")?;
-        let opencode_server_binary = env_string("INDICATOR_AGENT_OPENCODE_BINARY", "opencode")?;
-        let opencode_agent = env_string("INDICATOR_AGENT_OPENCODE_AGENT", "build")?;
+        let opencode_server_binary = env_string(
+            "INDICATOR_AGENT_OPENCODE_BINARY",
+            &file_config.opencode_server.binary,
+        )?;
+        let opencode_agent = env_string(
+            "INDICATOR_AGENT_OPENCODE_AGENT",
+            &file_config.opencode_server.agent,
+        )?;
         let opencode_model = env_string(
             "INDICATOR_AGENT_OPENCODE_MODEL",
-            DEFAULT_OPENCODE_SERVER_MODEL,
+            &file_config.opencode_server.model,
         )?;
         let opencode_timeout_seconds = env_parse(
             "INDICATOR_AGENT_OPENCODE_TIMEOUT_SECONDS",
-            3_600u64,
-            "INDICATOR_AGENT_OPENCODE_TIMEOUT_SECONDS must be a positive integer",
+            file_config.opencode_server.timeout_seconds,
+            "opencode_server.timeout_seconds must be a positive integer",
         )?;
         if opencode_timeout_seconds == 0 {
-            bail!("INDICATOR_AGENT_OPENCODE_TIMEOUT_SECONDS must be greater than zero");
+            bail!("opencode_server.timeout_seconds must be greater than zero");
         }
         let opencode_startup_timeout_seconds = env_parse(
             "INDICATOR_AGENT_OPENCODE_STARTUP_TIMEOUT_SECONDS",
-            30u64,
-            "INDICATOR_AGENT_OPENCODE_STARTUP_TIMEOUT_SECONDS must be a positive integer",
+            file_config.opencode_server.startup_timeout_seconds,
+            "opencode_server.startup_timeout_seconds must be a positive integer",
         )?;
         if opencode_startup_timeout_seconds == 0 {
-            bail!("INDICATOR_AGENT_OPENCODE_STARTUP_TIMEOUT_SECONDS must be greater than zero");
+            bail!("opencode_server.startup_timeout_seconds must be greater than zero");
+        }
+        for (value, key) in [
+            (opencode_server_binary.as_str(), "opencode_server.binary"),
+            (opencode_agent.as_str(), "opencode_server.agent"),
+            (opencode_model.as_str(), "opencode_server.model"),
+        ] {
+            if value.trim().is_empty() {
+                bail!("{key} must not be empty");
+            }
+        }
+        if opencode_server_url
+            .as_deref()
+            .is_some_and(|url| url.trim().is_empty())
+        {
+            bail!("opencode_server.url must not be empty");
         }
 
         Ok(Self {
@@ -341,6 +392,36 @@ mod tests {
         let config: FileConfig = serde_yaml_ng::from_str("{}").unwrap();
 
         assert_eq!(config.chat.timeout_seconds, 300);
+    }
+
+    #[test]
+    fn opencode_server_settings_default_to_the_local_builder_configuration() {
+        let config: FileConfig = serde_yaml_ng::from_str("{}").unwrap();
+
+        assert_eq!(config.opencode_server.url, None);
+        assert_eq!(config.opencode_server.binary, "opencode");
+        assert_eq!(config.opencode_server.agent, "build");
+        assert_eq!(config.opencode_server.model, "opencode/deepseek-v4.1-flash");
+        assert_eq!(config.opencode_server.timeout_seconds, 3_600);
+        assert_eq!(config.opencode_server.startup_timeout_seconds, 30);
+    }
+
+    #[test]
+    fn parses_opencode_server_settings_from_yaml() {
+        let config: FileConfig = serde_yaml_ng::from_str(
+            "opencode_server:\n  url: http://127.0.0.1:4096\n  binary: /usr/local/bin/opencode\n  agent: builder\n  model: provider/model#variant\n  timeout_seconds: 900\n  startup_timeout_seconds: 45\n",
+        )
+        .unwrap();
+
+        assert_eq!(
+            config.opencode_server.url.as_deref(),
+            Some("http://127.0.0.1:4096")
+        );
+        assert_eq!(config.opencode_server.binary, "/usr/local/bin/opencode");
+        assert_eq!(config.opencode_server.agent, "builder");
+        assert_eq!(config.opencode_server.model, "provider/model#variant");
+        assert_eq!(config.opencode_server.timeout_seconds, 900);
+        assert_eq!(config.opencode_server.startup_timeout_seconds, 45);
     }
 
     #[test]

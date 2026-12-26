@@ -41,10 +41,11 @@ export OPENCODE_API_KEY="..."
 # INDICATOR_AGENT_PROVIDER=openrouter.
 # export INDICATOR_AGENT_OPENROUTER_MAX_OUTPUT_TOKENS=4096
 # The implementation stage starts `opencode serve` locally by default.
-# To connect to an existing server instead:
+# To connect to an existing server instead, set the URL in config.yaml or:
 # export INDICATOR_AGENT_OPENCODE_SERVER_URL="http://127.0.0.1:4096"
+# Keep remote server credentials in the environment:
 # export INDICATOR_AGENT_OPENCODE_SERVER_PASSWORD="..."
-# Optional OpenCode builder settings:
+# Optional OpenCode builder settings (these override config.yaml):
 # export INDICATOR_AGENT_OPENCODE_BINARY="opencode"
 # export INDICATOR_AGENT_OPENCODE_AGENT="build"
 # export INDICATOR_AGENT_OPENCODE_MODEL="provider/model#variant"
@@ -52,7 +53,8 @@ export OPENCODE_API_KEY="..."
 # export INDICATOR_AGENT_OPENCODE_STARTUP_TIMEOUT_SECONDS=30
 ```
 
-The root `config.yaml` controls chat model selection:
+The root `config.yaml` controls chat model selection and the shared OpenCode
+Server settings used by `specBuilder` and `contractBuilder`:
 
 ```yaml
 chat:
@@ -62,10 +64,26 @@ chat:
 
 implementation_memory:
   enabled: true
+
+opencode_server:
+  # Omit or set to null to start a local OpenCode server.
+  url: null
+  binary: opencode
+  agent: build
+  model: opencode/deepseek-v4.1-flash
+  timeout_seconds: 3600
+  startup_timeout_seconds: 30
 ```
 
 `INDICATOR_AGENT_PROVIDER` and `INDICATOR_AGENT_MODEL` override the `chat`
 values; provider-specific model variables also override `chat.model`.
+`INDICATOR_AGENT_OPENCODE_SERVER_URL`, `INDICATOR_AGENT_OPENCODE_BINARY`,
+`INDICATOR_AGENT_OPENCODE_AGENT`, `INDICATOR_AGENT_OPENCODE_MODEL`,
+`INDICATOR_AGENT_OPENCODE_TIMEOUT_SECONDS`, and
+`INDICATOR_AGENT_OPENCODE_STARTUP_TIMEOUT_SECONDS` override their corresponding
+`opencode_server` values. When chat uses OpenCode, `INDICATOR_AGENT_OPENCODE_MODEL`
+also overrides its chat model. `INDICATOR_AGENT_OPENCODE_SERVER_PASSWORD` is
+environment-only and is never read from `config.yaml`.
 Set `INDICATOR_AGENT_IMPLEMENTATION_MEMORY_ENABLED=false` to disable
 implementation memory.
 
@@ -98,13 +116,14 @@ OpenCode integrations: the server uses the OpenCode CLI's local
 provider configuration, not `OPENCODE_API_KEY` from the inference connector.
 By default, the agent starts `opencode serve` on a free loopback port and stops
 the process it started when the build ends. Set
-`INDICATOR_AGENT_OPENCODE_SERVER_URL` to use an existing server instead; remote
-servers must use HTTPS and a password. The OpenCode Server API, including its
-session-wait endpoint, is experimental, so use a compatible OpenCode CLI version.
+`opencode_server.url` or `INDICATOR_AGENT_OPENCODE_SERVER_URL` to use an existing
+server instead; remote servers must use HTTPS and a password. The OpenCode Server
+API, including its session-wait endpoint, is experimental, so use a compatible
+OpenCode CLI version.
 The builder defaults to `opencode/deepseek-v4.1-flash`. Set
-`INDICATOR_AGENT_OPENCODE_MODEL` to another OpenCode model ID (`provider/model`,
-with an optional `#variant`) to override it for both builder sessions. The model
-must be available to the OpenCode server.
+`opencode_server.model` or `INDICATOR_AGENT_OPENCODE_MODEL` to another OpenCode
+model ID (`provider/model`, with an optional `#variant`) to override it for both
+builder sessions. The model must be available to the OpenCode server.
 Both builder sessions deny shell execution. `specBuilder` can edit files only in
 the current session's implementation directory and creates TypeScript
 implementation, visual, and test files. `contractBuilder` can edit only

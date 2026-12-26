@@ -1,7 +1,16 @@
 chat:
   provider: opencode
-  model: deepseek-v4.1-flash
+  model: deepseek-v4.1-flash-fast
   timeout_seconds: 300
 
 implementation_memory:
   enabled: true
+
+opencode_server:
+  # Omit or set to null to start a local OpenCode server.
+  url: null
+  binary: opencode
+  agent: build
+  model: deepseek-v4.1-flash-fast
+  timeout_seconds: 3600
+  startup_timeout_seconds: 30

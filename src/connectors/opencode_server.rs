@@ -538,7 +538,7 @@ async fn run_opencode(
 fn parse_model_reference(raw: &str) -> Result<ModelReference> {
     let raw = raw.trim();
     if raw.is_empty() || raw.chars().any(char::is_whitespace) {
-        bail!("INDICATOR_AGENT_OPENCODE_MODEL must be a model ID in provider/model format");
+        bail!("opencode_server.model must be a model ID in provider/model format");
     }
 
     let (model_id, variant) = match raw.split_once('#') {
@@ -546,15 +546,15 @@ fn parse_model_reference(raw: &str) -> Result<ModelReference> {
             (model_id, Some(variant.to_owned()))
         }
         Some(_) => bail!(
-            "INDICATOR_AGENT_OPENCODE_MODEL must use provider/model with at most one non-empty #variant"
+            "opencode_server.model must use provider/model with at most one non-empty #variant"
         ),
         None => (raw, None),
     };
     let Some((provider_id, id)) = model_id.split_once('/') else {
-        bail!("INDICATOR_AGENT_OPENCODE_MODEL must use provider/model format");
+        bail!("opencode_server.model must use provider/model format");
     };
     if provider_id.is_empty() || id.is_empty() {
-        bail!("INDICATOR_AGENT_OPENCODE_MODEL must include both provider and model IDs");
+        bail!("opencode_server.model must include both provider and model IDs");
     }
 
     Ok(ModelReference {
@@ -565,8 +565,7 @@ fn parse_model_reference(raw: &str) -> Result<ModelReference> {
 }
 
 fn normalize_server_url(raw: &str, has_password: bool) -> Result<String> {
-    let mut url =
-        Url::parse(raw).context("INDICATOR_AGENT_OPENCODE_SERVER_URL is not a valid URL")?;
+    let mut url = Url::parse(raw).context("opencode_server.url is not a valid URL")?;
     if !matches!(url.scheme(), "http" | "https")
         || url.host_str().is_none()
         || url.query().is_some()
