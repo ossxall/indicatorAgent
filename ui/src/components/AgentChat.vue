@@ -1250,10 +1250,6 @@ function getProgressStageLabel(stage: ProgressStage): string {
                 <code>{{ row.text || ' ' }}</code>
               </li>
             </ol>
-            <details class="quick-edit-source" open>
-              <summary>Edited contract source</summary>
-              <pre>{{ part.source }}</pre>
-            </details>
             <div class="quick-edit-actions">
               <UButton
                 v-if="!part.applied"
