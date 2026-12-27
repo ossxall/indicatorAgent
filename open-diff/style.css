@@ -1,0 +1,45 @@
+#diff {
+  display: grid;
+  /* Todas las filas miden lo mismo que la más larga (o que el contenedor),
+     así el fondo de color no se corta al hacer scroll horizontal. */
+  grid-template-columns: minmax(max-content, 1fr);
+  align-content: start;
+  overflow: auto;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 13px;
+  line-height: 1.5;
+  tab-size: 2;
+}
+
+.diff-line {
+  display: flex;
+  min-height: 1.5em;
+  white-space: pre;
+}
+
+.diff-line code {
+  white-space: pre;
+  font: inherit;
+}
+
+.diff-marker {
+  width: 24px;
+  flex: 0 0 24px;
+  text-align: center;
+  user-select: none;
+}
+
+.diff-insert {
+  background: #e6ffed;
+  color: #14532d;
+}
+
+.diff-delete {
+  background: #ffebe9;
+  color: #7f1d1d;
+}
+
+.diff-equal {
+  background: transparent;
+  color: inherit;
+}

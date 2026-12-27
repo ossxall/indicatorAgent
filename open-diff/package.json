@@ -1,0 +1,15 @@
+{
+  "name": "comparador-codigo",
+  "version": "1.0.0",
+  "description": "Comparador de texto por líneas (algoritmo Myers), sin dependencias en ejecución.",
+  "type": "module",
+  "main": "dist/myers-diff.js",
+  "types": "dist/myers-diff.d.ts",
+  "scripts": {
+    "build": "tsc && node scripts/build-demo.mjs",
+    "test": "npm run build && node --test"
+  },
+  "devDependencies": {
+    "typescript": "^7.0.2"
+  }
+}
