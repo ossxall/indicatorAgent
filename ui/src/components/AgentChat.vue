@@ -776,26 +776,39 @@ interface QuickEditDiffRow {
   text: string
 }
 
+interface QuickEditDiff {
+  rows: QuickEditDiffRow[]
+  added: number
+  removed: number
+}
+
 const quickEditDiffType = {
   equal: 'unchanged',
   delete: 'removed',
   insert: 'added',
 } as const
 
-const quickEditDiffCache = new WeakMap<object, QuickEditDiffRow[]>()
+const quickEditDiffCache = new WeakMap<object, QuickEditDiff>()
 
 function getQuickEditDiff(
   part: Extract<AgentMessage['parts'][number], { type: 'quick_edit' }>,
-): QuickEditDiffRow[] {
-  const cachedRows = quickEditDiffCache.get(part)
-  if (cachedRows) return cachedRows
+): QuickEditDiff {
+  const cachedDiff = quickEditDiffCache.get(part)
+  if (cachedDiff) return cachedDiff
 
-  const rows = diffLines(part.originalSource, part.source).map(({ type, value }) => ({
-    type: quickEditDiffType[type],
-    text: value,
-  }))
-  quickEditDiffCache.set(part, rows)
-  return rows
+  let added = 0
+  let removed = 0
+  const rows = diffLines(part.originalSource, part.source).map(({ type, value }) => {
+    if (type === 'insert') added += 1
+    if (type === 'delete') removed += 1
+    return {
+      type: quickEditDiffType[type],
+      text: value,
+    }
+  })
+  const diff = { rows, added, removed }
+  quickEditDiffCache.set(part, diff)
+  return diff
 }
 
 function applyQuickEdit(
@@ -1212,9 +1225,22 @@ function getProgressStageLabel(stage: ProgressStage): string {
             <p v-else class="quick-edit-state">
               Compiler-validated edit. Review the diff before applying it.
             </p>
+            <div class="quick-edit-diff-summary" aria-live="polite">
+              <span v-if="getQuickEditDiff(part).added === 0 && getQuickEditDiff(part).removed === 0">
+                No line changes detected.
+              </span>
+              <template v-else>
+                <span class="quick-edit-diff-summary--added">
+                  +{{ getQuickEditDiff(part).added }} lines added
+                </span>
+                <span class="quick-edit-diff-summary--removed">
+                  −{{ getQuickEditDiff(part).removed }} lines removed
+                </span>
+              </template>
+            </div>
             <ol class="quick-edit-diff" aria-label="Before and after diff">
               <li
-                v-for="(row, index) in getQuickEditDiff(part)"
+                v-for="(row, index) in getQuickEditDiff(part).rows"
                 :key="`${index}-${row.type}`"
                 :class="`quick-edit-diff-row--${row.type}`"
               >
@@ -1753,6 +1779,22 @@ function getProgressStageLabel(stage: ProgressStage): string {
   list-style: none;
 }
 
+.quick-edit-diff-summary {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  color: var(--text-muted);
+  font-size: 11px;
+}
+
+.quick-edit-diff-summary--removed {
+  color: #ff9ca2;
+}
+
+.quick-edit-diff-summary--added {
+  color: #8fe0b4;
+}
+
 .quick-edit-diff li {
   display: flex;
   min-width: max-content;
@@ -1760,13 +1802,15 @@ function getProgressStageLabel(stage: ProgressStage): string {
 }
 
 .quick-edit-diff-row--removed {
-  background: rgb(190 68 75 / 14%);
-  color: #ffb6b9;
+  border-inline-start: 3px solid #ef6670;
+  background: rgb(190 68 75 / 28%);
+  color: #ffd1d4;
 }
 
 .quick-edit-diff-row--added {
-  background: rgb(63 145 104 / 16%);
-  color: #a7e4c2;
+  border-inline-start: 3px solid #52c98a;
+  background: rgb(63 145 104 / 28%);
+  color: #c3f5d9;
 }
 
 .quick-edit-diff-sign {
