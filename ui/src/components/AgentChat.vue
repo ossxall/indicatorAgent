@@ -15,6 +15,12 @@ interface AgentMessage {
     | { type: 'specification'; markdown: string; path: string }
     | { type: 'timeline'; sessionId: string }
     | { type: 'activity'; message: string; steps: WorkflowProgress[] }
+    | {
+        type: 'quick_edit'
+        source: string
+        originalSource: string
+        applied: boolean
+      }
   >
 }
 
@@ -35,6 +41,7 @@ type ProgressStage =
   | 'contract_composition'
   | 'contract_validation'
   | 'memory_storage'
+  | 'quick_edit'
 
 type ProgressStatus = 'started' | 'updated' | 'completed' | 'failed'
 
@@ -52,6 +59,7 @@ type AgentStreamEvent =
       type: 'completed'
       message: string
       session_id: string
+      operation: 'prototype' | 'quick_edit'
       source: string | null
       contract_path: string
     }
@@ -74,6 +82,7 @@ interface ApiError {
 type AgentHealthStatus = 'checking' | 'healthy' | 'unavailable'
 
 const input = ref('')
+const mode = ref<'prototype' | 'quick_edit'>('prototype')
 const promptHistory = ref<string[]>([])
 const promptHistoryIndex = ref(-1)
 const messages = ref<AgentMessage[]>([])
@@ -91,6 +100,9 @@ const agentHealthStatus = ref<AgentHealthStatus>('checking')
 const agentHealthLastCheckedAt = ref<number | null>(null)
 const agentHealthError = ref('')
 const { copy, copied } = useClipboard()
+const props = defineProps<{
+  contractSource: string
+}>()
 let activeRequest: AbortController | undefined
 let activeRequestId = ''
 let healthPollInterval: number | undefined
@@ -111,7 +123,17 @@ const progressStageLabels: Record<ProgressStage, string> = {
   contract_composition: 'Contract composition',
   contract_validation: 'Contract validation',
   memory_storage: 'Implementation memory',
+  quick_edit: 'Quick Edit',
 }
+
+const workflowModeItems = computed(() => [
+  { label: 'Prototype', value: 'prototype' },
+  {
+    label: 'Quick Edit',
+    value: 'quick_edit',
+    disabled: props.contractSource.trim().length === 0,
+  },
+])
 
 const agentHealthLabel = computed(() => {
   switch (agentHealthStatus.value) {
@@ -171,6 +193,7 @@ const messageActions = computed(() => [
 
 const emit = defineEmits<{
   'generated-source': [source: string]
+  'apply-edit': [source: string]
 }>()
 
 onMounted(() => {
@@ -292,7 +315,11 @@ function isAgentMessage(value: unknown): value is AgentMessage {
           (part.type === 'specification' &&
             typeof part.markdown === 'string' &&
             typeof part.path === 'string') ||
-          (part.type === 'timeline' && typeof part.sessionId === 'string')),
+          (part.type === 'timeline' && typeof part.sessionId === 'string') ||
+          (part.type === 'quick_edit' &&
+            typeof part.source === 'string' &&
+            typeof part.originalSource === 'string' &&
+            typeof part.applied === 'boolean')),
     )
   )
 }
@@ -475,6 +502,7 @@ function getAgentConversation(): Array<{ role: AgentMessage['role']; content: st
         if (part.type === 'text') return part.text
         if (part.type === 'indicator') return `Generated indicator source:\n${part.source}`
         if (part.type === 'specification') return `Indicator specification saved to ${part.path}.`
+        if (part.type === 'quick_edit') return 'Compiler-validated Quick Edit result.'
         if (part.type === 'activity') return ''
         return ''
       })
@@ -489,9 +517,11 @@ function getMessageContent(message: AgentMessage): string {
         ? part.text
         : part.type === 'indicator'
           ? `Generated indicator source:\n${part.source}`
-          : part.type === 'specification'
-            ? `Specification saved to ${part.path}\n\n${part.markdown}`
-            : part.type === 'timeline'
+            : part.type === 'specification'
+              ? `Specification saved to ${part.path}\n\n${part.markdown}`
+              : part.type === 'quick_edit'
+                ? `Quick Edit result\n\n${part.source}`
+              : part.type === 'timeline'
               ? `Session timeline: ${timelineUrl(part.sessionId)}`
               : [
                   part.message,
@@ -505,8 +535,17 @@ function getMessageContent(message: AgentMessage): string {
 
 async function submitMessage(): Promise<void> {
   const text = input.value.trim()
-  if (!text || isStreaming.value) return
+  if (
+    !text ||
+    isStreaming.value ||
+    (mode.value === 'quick_edit' && !props.contractSource.trim())
+  ) {
+    return
+  }
 
+  const submittedMode = mode.value
+  const submittedContractSource =
+    submittedMode === 'quick_edit' ? props.contractSource : undefined
   messages.value.push({
     id: crypto.randomUUID(),
     role: 'user',
@@ -537,6 +576,10 @@ async function submitMessage(): Promise<void> {
       body: JSON.stringify({
         request_id: requestId,
         messages: getAgentConversation(),
+        mode: submittedMode,
+        ...(submittedContractSource !== undefined
+          ? { contract_source: submittedContractSource }
+          : {}),
       }),
       signal: request.signal,
     })
@@ -563,11 +606,25 @@ async function submitMessage(): Promise<void> {
           break
         case 'completed':
           terminalEventReceived = true
-          appendAssistantMessage(
-            `${event.message}\nContract: ${event.contract_path}`,
-            event.source ?? undefined,
-            event.session_id,
-          )
+          if (
+            event.operation === 'quick_edit' &&
+            submittedContractSource !== undefined &&
+            event.source !== null
+          ) {
+            appendAssistantQuickEdit(
+              event.message,
+              event.source,
+              submittedContractSource,
+              event.session_id,
+              event.contract_path,
+            )
+          } else {
+            appendAssistantMessage(
+              `${event.message}\n${event.operation === 'quick_edit' ? 'Edited contract' : 'Contract'}: ${event.contract_path}`,
+              event.source ?? undefined,
+              event.session_id,
+            )
+          }
           finishAgentTurn()
           break
         case 'specification_created':
@@ -684,6 +741,97 @@ function appendAssistantMessage(
   saveActiveChat()
 }
 
+function appendAssistantQuickEdit(
+  message: string,
+  source: string,
+  originalSource: string,
+  sessionId: string,
+  contractPath: string,
+): void {
+  const parts: AgentMessage['parts'] = [
+    { type: 'text', text: `${message}\nEdited contract: ${contractPath}` },
+    {
+      type: 'quick_edit',
+      source,
+      originalSource,
+      applied: false,
+    },
+    { type: 'timeline', sessionId },
+  ]
+  messages.value.push({
+    id: crypto.randomUUID(),
+    role: 'assistant',
+    parts,
+  })
+  saveActiveChat()
+}
+
+function isQuickEditStale(part: Extract<AgentMessage['parts'][number], { type: 'quick_edit' }>): boolean {
+  return !part.applied && props.contractSource !== part.originalSource
+}
+
+interface QuickEditDiffRow {
+  type: 'unchanged' | 'removed' | 'added'
+  text: string
+}
+
+function getQuickEditDiff(
+  part: Extract<AgentMessage['parts'][number], { type: 'quick_edit' }>,
+): QuickEditDiffRow[] {
+  const before = part.originalSource.split(/\r?\n/)
+  const after = part.source.split(/\r?\n/)
+  let prefix = 0
+  while (prefix < before.length && prefix < after.length && before[prefix] === after[prefix]) {
+    prefix += 1
+  }
+
+  let suffix = 0
+  while (
+    suffix < before.length - prefix &&
+    suffix < after.length - prefix &&
+    before[before.length - 1 - suffix] === after[after.length - 1 - suffix]
+  ) {
+    suffix += 1
+  }
+
+  const rows: QuickEditDiffRow[] = []
+  for (const line of before.slice(0, prefix)) rows.push({ type: 'unchanged', text: line })
+  for (const line of before.slice(prefix, before.length - suffix)) {
+    rows.push({ type: 'removed', text: line })
+  }
+  for (const line of after.slice(prefix, after.length - suffix)) {
+    rows.push({ type: 'added', text: line })
+  }
+  if (suffix > 0) {
+    for (const line of before.slice(before.length - suffix)) {
+      rows.push({ type: 'unchanged', text: line })
+    }
+  }
+  return rows
+}
+
+function applyQuickEdit(
+  part: Extract<AgentMessage['parts'][number], { type: 'quick_edit' }>,
+): void {
+  if (isQuickEditStale(part)) return
+  emit('apply-edit', part.source)
+  part.applied = true
+  saveActiveChat()
+}
+
+function downloadQuickEdit(
+  part: Extract<AgentMessage['parts'][number], { type: 'quick_edit' }>,
+): void {
+  const url = URL.createObjectURL(
+    new Blob([part.source], { type: 'text/typescript;charset=utf-8' }),
+  )
+  const link = window.document.createElement('a')
+  link.href = url
+  link.download = 'contract-quick-edit.ts'
+  link.click()
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000)
+}
+
 function appendAssistantSpecification(message: string, path: string, markdown: string): void {
   messages.value.push({
     id: crypto.randomUUID(),
@@ -766,6 +914,7 @@ function isAgentStreamEvent(value: unknown): value is AgentStreamEvent {
       return (
         typeof event.message === 'string' &&
         typeof event.session_id === 'string' &&
+        (event.operation === 'prototype' || event.operation === 'quick_edit') &&
         (typeof event.source === 'string' || event.source === null) &&
         typeof event.contract_path === 'string'
       )
@@ -800,7 +949,8 @@ function isProgressStage(value: unknown): value is ProgressStage {
     value === 'implementation' ||
     value === 'contract_composition' ||
     value === 'contract_validation' ||
-    value === 'memory_storage'
+    value === 'memory_storage' ||
+    value === 'quick_edit'
   )
 }
 
@@ -967,8 +1117,10 @@ function getProgressStageLabel(stage: ProgressStage): string {
 
     <div class="agent-chat-content">
       <div v-if="displayMessages.length === 0" class="agent-chat-empty">
-        <p>Describe an indicator to specify.</p>
-        <span>The technical specification will be saved with the session.</span>
+        <p v-if="mode === 'prototype'">Describe an indicator to specify.</p>
+        <p v-else>Describe the focused change to make to the editor contract.</p>
+        <span v-if="mode === 'prototype'">The technical specification will be saved with the session.</span>
+        <span v-else>The current editor source is the authoritative input.</span>
       </div>
       <UChatMessages
         v-else
@@ -1058,6 +1210,57 @@ function getProgressStageLabel(stage: ProgressStage): string {
               </span>
             </span>
           </UButton>
+          <section
+            v-if="part.type === 'quick_edit'"
+            class="quick-edit-card"
+            aria-label="Quick Edit result"
+          >
+            <p v-if="part.applied" class="quick-edit-state" role="status">
+              This edit has been applied to the editor.
+            </p>
+            <p v-else-if="isQuickEditStale(part)" class="quick-edit-state quick-edit-state--stale" role="alert">
+              The editor changed after this request. This result is stale and cannot be applied.
+            </p>
+            <p v-else class="quick-edit-state">
+              Compiler-validated edit. Review the diff before applying it.
+            </p>
+            <ol class="quick-edit-diff" aria-label="Before and after diff">
+              <li
+                v-for="(row, index) in getQuickEditDiff(part)"
+                :key="`${index}-${row.type}`"
+                :class="`quick-edit-diff-row--${row.type}`"
+              >
+                <span class="quick-edit-diff-sign" aria-hidden="true">
+                  {{ row.type === 'added' ? '+' : row.type === 'removed' ? '−' : ' ' }}
+                </span>
+                <code>{{ row.text || ' ' }}</code>
+              </li>
+            </ol>
+            <details class="quick-edit-source" open>
+              <summary>Edited contract source</summary>
+              <pre>{{ part.source }}</pre>
+            </details>
+            <div class="quick-edit-actions">
+              <UButton
+                v-if="!part.applied"
+                size="xs"
+                color="neutral"
+                variant="solid"
+                :disabled="isQuickEditStale(part)"
+                @click="applyQuickEdit(part)"
+              >
+                Apply edit
+              </UButton>
+              <UButton
+                size="xs"
+                color="neutral"
+                variant="outline"
+                @click="downloadQuickEdit(part)"
+              >
+                Download .ts
+              </UButton>
+            </div>
+          </section>
           <a
             v-if="part.type === 'timeline'"
             class="agent-chat-timeline-link"
@@ -1085,13 +1288,38 @@ function getProgressStageLabel(stage: ProgressStage): string {
         @input="resetPromptHistoryNavigation"
         @submit="submitMessage"
       >
+        <template #header>
+          <div class="agent-chat-mode">
+            <label class="agent-chat-mode-label" for="agent-workflow-mode">Mode</label>
+            <USelect
+              id="agent-workflow-mode"
+              v-model="mode"
+              class="agent-chat-mode-select"
+              size="xs"
+              color="neutral"
+              variant="outline"
+              value-key="value"
+              aria-label="Workflow mode"
+              :items="workflowModeItems"
+              :disabled="isStreaming"
+            />
+          </div>
+          <p v-if="mode === 'quick_edit'" class="quick-edit-disclosure">
+            Quick Edit sends the current editor source to the configured OpenCode model.
+            The original file is not changed.
+          </p>
+        </template>
         <template #footer>
           <UChatPromptSubmit
             class="agent-chat-submit"
             color="neutral"
             size="xs"
             :status="isStreaming ? 'streaming' : 'ready'"
-            :disabled="isStreaming ? isStopping || !isStopAvailable : !input.trim()"
+            :disabled="
+              isStreaming
+                ? isStopping || !isStopAvailable
+                : !input.trim() || (mode === 'quick_edit' && !contractSource.trim())
+            "
             :aria-label="
               isStreaming
                 ? isStopping
@@ -1478,6 +1706,118 @@ function getProgressStageLabel(stage: ProgressStage): string {
 
 .agent-chat-progress-message {
   overflow-wrap: anywhere;
+}
+
+.agent-chat-mode {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.agent-chat-mode-label {
+  color: var(--text-muted);
+  font-size: 11px;
+}
+
+.agent-chat-mode-select {
+  width: 150px;
+}
+
+.quick-edit-disclosure {
+  margin: 0;
+  color: var(--text-muted);
+  font-size: 10px;
+  line-height: 1.4;
+}
+
+.agent-chat-prompt :deep([data-slot='header']) {
+  align-items: flex-start;
+  flex-direction: column;
+}
+
+.quick-edit-card {
+  display: grid;
+  min-width: 0;
+  gap: 8px;
+  margin-top: 8px;
+}
+
+.quick-edit-state {
+  margin: 0;
+  color: var(--text-muted);
+  font-size: 11px;
+}
+
+.quick-edit-state--stale {
+  color: #e6bf77;
+}
+
+.quick-edit-diff {
+  max-height: 280px;
+  overflow: auto;
+  margin: 0;
+  padding: 8px 0;
+  border: 1px solid var(--border-subtle);
+  border-radius: 4px;
+  background: #0c0d0f;
+  color: var(--text-primary);
+  font: 11px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace;
+  list-style: none;
+}
+
+.quick-edit-diff li {
+  display: flex;
+  min-width: max-content;
+  padding: 0 8px;
+}
+
+.quick-edit-diff-row--removed {
+  background: rgb(190 68 75 / 14%);
+  color: #ffb6b9;
+}
+
+.quick-edit-diff-row--added {
+  background: rgb(63 145 104 / 16%);
+  color: #a7e4c2;
+}
+
+.quick-edit-diff-sign {
+  width: 18px;
+  flex: 0 0 auto;
+  user-select: none;
+}
+
+.quick-edit-diff code {
+  color: inherit;
+  white-space: pre;
+}
+
+.quick-edit-source {
+  min-width: 0;
+}
+
+.quick-edit-source summary {
+  color: var(--text-primary);
+  cursor: pointer;
+  font-size: 11px;
+}
+
+.quick-edit-source pre {
+  max-height: 320px;
+  overflow: auto;
+  padding: 8px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 4px;
+  background: #0c0d0f;
+  color: var(--text-primary);
+  font: 11px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace;
+  white-space: pre;
+}
+
+.quick-edit-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
 }
 
 .agent-chat-prompt {

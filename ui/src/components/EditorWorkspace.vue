@@ -13,6 +13,7 @@ type CompileResponse =
 type SaveState = 'empty' | 'saved' | 'unsaved' | 'saving' | 'error'
 
 const source = ref('')
+const quickEditApply = ref<{ source: string; id: number } | null>(null)
 const document = ref<ChartDocument | null>(null)
 const isCompiling = ref(false)
 const status = ref('Checking for locally saved code…')
@@ -22,6 +23,7 @@ const saveState = ref<SaveState>('empty')
 const canCompile = computed(() => source.value.trim().length > 0)
 let savedSource: string | null = null
 let saveTimeout: ReturnType<typeof setTimeout> | undefined
+let quickEditApplyId = 0
 
 onMounted(() => {
   window.addEventListener('beforeunload', flushPendingSave)
@@ -85,6 +87,32 @@ function flushPendingSave(): void {
   }
 }
 
+function importSource(importedSource: string): void {
+  source.value = importedSource
+  status.value = 'Imported contract into the editor. The original file was not changed.'
+  errors.value = []
+}
+
+function downloadSource(): void {
+  downloadTypeScript(source.value, 'contract.ts')
+}
+
+function applyQuickEditSource(editedSource: string): void {
+  quickEditApply.value = {
+    source: editedSource,
+    id: ++quickEditApplyId,
+  }
+}
+
+function downloadTypeScript(contents: string, fileName: string): void {
+  const url = URL.createObjectURL(new Blob([contents], { type: 'text/typescript;charset=utf-8' }))
+  const link = window.document.createElement('a')
+  link.href = url
+  link.download = fileName
+  link.click()
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000)
+}
+
 async function compile(): Promise<void> {
   if (!canCompile.value || isCompiling.value) return
 
@@ -130,6 +158,7 @@ function errorMessage(error: unknown): string {
   <section class="workspace" aria-label="Code workspace">
     <MonacoEditor
       v-model="source"
+      :quick-edit-apply="quickEditApply"
       :is-compiling="isCompiling"
       :can-compile="canCompile"
       :status="status"
@@ -137,10 +166,14 @@ function errorMessage(error: unknown): string {
       :save-state="saveState"
       @compile="compile"
       @save="saveSource"
+      @import="importSource"
+      @download="downloadSource"
     />
     <PreviewPane
       :document="document"
+      :source="source"
       @generated-source="source = $event"
+      @apply-edit="applyQuickEditSource"
     />
   </section>
 </template>

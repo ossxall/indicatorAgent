@@ -37,6 +37,7 @@ pub(crate) struct OpenCodeBuildResult {
 pub(crate) enum OpenCodeTask {
     SpecBuilder,
     ContractBuilder,
+    QuickEdit,
 }
 
 impl OpenCodeTask {
@@ -44,6 +45,7 @@ impl OpenCodeTask {
         match self {
             Self::SpecBuilder => "specBuilder",
             Self::ContractBuilder => "contractBuilder",
+            Self::QuickEdit => "quickEdit",
         }
     }
 
@@ -51,6 +53,7 @@ impl OpenCodeTask {
         match self {
             Self::SpecBuilder => "implementation",
             Self::ContractBuilder => "contract",
+            Self::QuickEdit => "quick edit",
         }
     }
 }
@@ -923,6 +926,28 @@ pub(crate) async fn compose_contract_with_opencode(
     .await
 }
 
+pub(crate) async fn edit_contract_with_opencode(
+    config: &OpenCodeServerConfig,
+    session: &SessionLogger,
+    session_control: &OpenCodeSessionControl,
+    project_root: &Path,
+    output_directory: &Path,
+    workflow_session_id: &str,
+    prompt: &str,
+) -> Result<OpenCodeBuildResult> {
+    run_opencode(
+        config,
+        session,
+        project_root,
+        output_directory,
+        workflow_session_id,
+        prompt,
+        OpenCodeTask::QuickEdit,
+        session_control,
+    )
+    .await
+}
+
 async fn run_opencode(
     config: &OpenCodeServerConfig,
     session: &SessionLogger,
@@ -1167,6 +1192,38 @@ fn builder_permissions(
     absolute_output: &str,
     task: OpenCodeTask,
 ) -> Vec<PermissionRule> {
+    if task == OpenCodeTask::QuickEdit {
+        let input_relative = format!("{relative_output}/contract.input.ts");
+        let input_absolute = format!("{absolute_output}/contract.input.ts");
+        let output_relative = format!("{relative_output}/contract.ts");
+        let output_absolute = format!("{absolute_output}/contract.ts");
+        return vec![
+            permission("*", "*", "deny"),
+            permission("read", &input_relative, "allow"),
+            permission("read", &input_absolute, "allow"),
+            permission("read", &output_relative, "allow"),
+            permission("read", &output_absolute, "allow"),
+            permission(
+                "read",
+                "open-charts/.agents/skills/open-charts-generator/**",
+                "allow",
+            ),
+            permission("read", "compiler/CustomDrawContext.md", "allow"),
+            permission(
+                "glob",
+                "open-charts/.agents/skills/open-charts-generator/**",
+                "allow",
+            ),
+            permission("glob", "compiler/CustomDrawContext.md", "allow"),
+            permission("glob", &format!("{relative_output}/**"), "allow"),
+            permission("edit", "*", "deny"),
+            permission("edit", &output_relative, "allow"),
+            permission("edit", &output_absolute, "allow"),
+            permission("shell", "*", "deny"),
+            permission("skill", "open-charts-generator", "allow"),
+        ];
+    }
+
     let mut rules = vec![
         permission("*", "*", "deny"),
         permission("read", "*", "allow"),
@@ -1177,17 +1234,24 @@ fn builder_permissions(
     ];
     let relative_edit = match task {
         OpenCodeTask::SpecBuilder => format!("{relative_output}/**"),
-        OpenCodeTask::ContractBuilder => format!("{relative_output}/contract.ts"),
+        OpenCodeTask::ContractBuilder | OpenCodeTask::QuickEdit => {
+            format!("{relative_output}/contract.ts")
+        }
     };
     let absolute_edit = match task {
         OpenCodeTask::SpecBuilder => format!("{absolute_output}/**"),
-        OpenCodeTask::ContractBuilder => format!("{absolute_output}/contract.ts"),
+        OpenCodeTask::ContractBuilder | OpenCodeTask::QuickEdit => {
+            format!("{absolute_output}/contract.ts")
+        }
     };
     rules.push(permission("edit", &relative_edit, "allow"));
     rules.push(permission("edit", &absolute_edit, "allow"));
     // Keep this explicit: shell access is not needed to write the generated files.
     rules.push(permission("shell", "*", "deny"));
-    if task == OpenCodeTask::ContractBuilder {
+    if matches!(
+        task,
+        OpenCodeTask::ContractBuilder | OpenCodeTask::QuickEdit
+    ) {
         rules.push(permission("skill", "open-charts-generator", "allow"));
     }
     rules
@@ -1262,7 +1326,7 @@ fn validate_generated_files(
                 bail!("OpenCode finished without generating TypeScript tests");
             }
         }
-        OpenCodeTask::ContractBuilder => {
+        OpenCodeTask::ContractBuilder | OpenCodeTask::QuickEdit => {
             if !paths
                 .iter()
                 .any(|path| path == &output_directory.join("contract.ts"))
@@ -1882,6 +1946,37 @@ mod tests {
         }));
         assert!(!contract_builder_permissions.iter().any(|rule| {
             rule.action == "edit" && rule.resource == "indicator/**" && rule.effect == "allow"
+        }));
+
+        let quick_edit_permissions =
+            builder_permissions("indicator", "/tmp/indicator", OpenCodeTask::QuickEdit);
+        assert!(quick_edit_permissions.iter().any(|rule| {
+            rule.action == "read"
+                && rule.resource == "indicator/contract.input.ts"
+                && rule.effect == "allow"
+        }));
+        assert!(quick_edit_permissions.iter().any(|rule| {
+            rule.action == "edit"
+                && rule.resource == "indicator/contract.ts"
+                && rule.effect == "allow"
+        }));
+        assert!(!quick_edit_permissions.iter().any(|rule| {
+            rule.action == "edit"
+                && rule.resource == "indicator/contract.input.ts"
+                && rule.effect == "allow"
+        }));
+        assert!(quick_edit_permissions.iter().any(|rule| {
+            rule.action == "shell" && rule.resource == "*" && rule.effect == "deny"
+        }));
+        assert!(quick_edit_permissions.iter().any(|rule| {
+            rule.action == "read"
+                && rule.resource == "open-charts/.agents/skills/open-charts-generator/**"
+                && rule.effect == "allow"
+        }));
+        assert!(quick_edit_permissions.iter().any(|rule| {
+            rule.action == "read"
+                && rule.resource == "compiler/CustomDrawContext.md"
+                && rule.effect == "allow"
         }));
     }
 }

@@ -7,6 +7,7 @@ import '../../node_modules/monaco-editor/min/vs/editor/editor.main.css'
 
 const props = defineProps<{
   modelValue: string
+  quickEditApply: { source: string; id: number } | null
   isCompiling: boolean
   canCompile: boolean
   status: string
@@ -18,9 +19,13 @@ const emit = defineEmits<{
   'update:modelValue': [value: string]
   compile: []
   save: []
+  import: [source: string]
+  download: []
 }>()
 
 const editorElement = ref<HTMLElement | null>(null)
+const fileInput = ref<HTMLInputElement | null>(null)
+const fileImportError = ref('')
 let editor: monaco.editor.IStandaloneCodeEditor | undefined
 let contentSubscription: monaco.IDisposable | undefined
 let saveAction: monaco.IDisposable | undefined
@@ -31,6 +36,32 @@ const saveStatus = {
   unsaved: 'Unsaved changes',
   saving: 'Saving…',
   error: 'Could not save',
+}
+
+async function importFile(event: Event): Promise<void> {
+  const input = event.target
+  if (!(input instanceof HTMLInputElement)) return
+
+  const file = input.files?.[0]
+  input.value = ''
+  fileImportError.value = ''
+  if (!file) return
+  if (!file.name.toLowerCase().endsWith('.ts')) {
+    fileImportError.value = 'Choose a .ts file to import.'
+    return
+  }
+
+  try {
+    const contents = await file.arrayBuffer()
+    emit('import', new TextDecoder('utf-8', { fatal: true }).decode(contents))
+  } catch (error) {
+    fileImportError.value =
+      error instanceof TypeError
+        ? 'The selected file is not valid UTF-8.'
+        : error instanceof Error
+          ? `Could not read the file: ${error.message}`
+          : 'Could not read the file.'
+  }
 }
 
 self.MonacoEnvironment = {
@@ -96,6 +127,25 @@ watch(
   },
 )
 
+watch(
+  () => props.quickEditApply,
+  (request) => {
+    if (!editor || !request || editor.getValue() === request.source) return
+    const model = editor.getModel()
+    if (!model) return
+
+    editor.pushUndoStop()
+    editor.executeEdits('indicator-agent-quick-edit', [
+      {
+        range: model.getFullModelRange(),
+        text: request.source,
+        forceMoveMarkers: true,
+      },
+    ])
+    editor.pushUndoStop()
+  },
+)
+
 onBeforeUnmount(() => {
   contentSubscription?.dispose()
   saveAction?.dispose()
@@ -117,6 +167,35 @@ onBeforeUnmount(() => {
         >
           {{ saveStatus[saveState] }}
         </span>
+        <UButton
+          icon="i-lucide-upload"
+          size="xs"
+          color="neutral"
+          variant="outline"
+          aria-label="Import a TypeScript contract"
+          @click="fileInput?.click()"
+        >
+          <span class="save-button-label">Import</span>
+        </UButton>
+        <input
+          ref="fileInput"
+          class="file-input"
+          type="file"
+          accept=".ts,text/typescript"
+          aria-label="Choose a TypeScript contract file"
+          @change="importFile"
+        >
+        <UButton
+          icon="i-lucide-download"
+          size="xs"
+          color="neutral"
+          variant="outline"
+          aria-label="Download current contract as a TypeScript file"
+          :disabled="!modelValue"
+          @click="emit('download')"
+        >
+          <span class="save-button-label">Download</span>
+        </UButton>
         <UButton
           class="save-button"
           icon="i-lucide-save"
@@ -143,13 +222,14 @@ onBeforeUnmount(() => {
     </header>
     <div ref="editorElement" class="editor-surface"></div>
     <footer
-      v-if="status || errors.length > 0"
+      v-if="status || errors.length > 0 || fileImportError"
       class="editor-status"
-      :class="{ 'editor-status--error': errors.length > 0 }"
-      :role="errors.length > 0 ? 'alert' : 'status'"
+      :class="{ 'editor-status--error': errors.length > 0 || !!fileImportError }"
+      :role="errors.length > 0 || fileImportError ? 'alert' : 'status'"
       aria-live="polite"
     >
       <p v-if="status">{{ status }}</p>
+      <p v-if="fileImportError">{{ fileImportError }}</p>
       <ul v-if="errors.length > 0">
         <li v-for="(error, index) in errors" :key="`${index}-${error}`">
           {{ error }}
@@ -220,6 +300,10 @@ onBeforeUnmount(() => {
   width: 100%;
   min-height: 0;
   flex: 1;
+}
+
+.file-input {
+  display: none;
 }
 
 .editor-status {

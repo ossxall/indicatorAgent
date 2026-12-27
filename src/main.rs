@@ -1,8 +1,10 @@
 mod api;
 mod config;
 mod connectors;
+mod contract_validation;
+mod prototype;
+mod quick;
 mod session;
-mod subagents;
 mod tools;
 mod workflow;
 
@@ -21,10 +23,14 @@ async fn main() -> Result<()> {
         return api::serve().await;
     }
 
-    let (prompt_override, conversation_context, is_ui_request, stop_receiver) = match args
-        .first()
-        .map(String::as_str)
-    {
+    let (
+        prompt_override,
+        conversation_context,
+        is_ui_request,
+        stop_receiver,
+        request_mode,
+        contract_source,
+    ) = match args.first().map(String::as_str) {
         Some("__run_chat") => {
             let mut stdin = BufReader::new(tokio::io::stdin());
             let mut serialized_request = String::new();
@@ -83,6 +89,8 @@ async fn main() -> Result<()> {
                 request.messages[..request.messages.len() - 1].to_vec(),
                 true,
                 Some(stop_receiver),
+                request.mode,
+                request.contract_source,
             )
         }
         Some("__run_prompt") => (
@@ -94,12 +102,30 @@ async fn main() -> Result<()> {
             Vec::new(),
             true,
             None,
+            api::RequestMode::Prototype,
+            None,
         ),
-        _ => (None, Vec::new(), false, None),
+        _ => (
+            None,
+            Vec::new(),
+            false,
+            None,
+            api::RequestMode::Prototype,
+            None,
+        ),
     };
     let session = SessionLogger::new();
     let session_control = connectors::OpenCodeSessionControl::default();
     eprintln!("[indicator-agent] starting session {}", session.id());
+    session.record(
+        "workflow",
+        "mode_selected",
+        None,
+        None,
+        Some(format!("mode={}", request_mode.as_str())),
+        None,
+        None,
+    );
     let result = match stop_receiver {
         Some(mut stop_receiver) => tokio::select! {
             biased;
@@ -153,7 +179,9 @@ async fn main() -> Result<()> {
             }
             result = run(
                 &session,
+                request_mode,
                 prompt_override,
+                contract_source,
                 &conversation_context,
                 is_ui_request,
                 &session_control,
@@ -162,7 +190,9 @@ async fn main() -> Result<()> {
         None => {
             run(
                 &session,
+                request_mode,
                 prompt_override,
+                contract_source,
                 &conversation_context,
                 is_ui_request,
                 &session_control,
@@ -175,6 +205,7 @@ async fn main() -> Result<()> {
         Ok(workflow::RunOutcome::Rejected { .. }) => "rejected",
         Ok(workflow::RunOutcome::Blocked { .. }) => "blocked",
         Ok(workflow::RunOutcome::ContractCreated { .. }) => "succeeded",
+        Ok(workflow::RunOutcome::QuickEditCreated { .. }) => "succeeded",
         Err(error) => {
             session.record(
                 "request",
@@ -245,6 +276,30 @@ async fn main() -> Result<()> {
                 api::UiEvent::Completed {
                     message: message.to_owned(),
                     session_id: session.id().to_owned(),
+                    operation: api::RequestMode::Prototype,
+                    source,
+                    contract_path: contract_path.to_string_lossy().replace('\\', "/"),
+                }
+            }
+            Ok(workflow::RunOutcome::QuickEditCreated { contract_path, .. }) => {
+                let source = match std::fs::read_to_string(contract_path) {
+                    Ok(source) => Some(source),
+                    Err(error) => {
+                        eprintln!(
+                            "[indicator-agent] edited contract could not be attached to the UI response: {error}"
+                        );
+                        None
+                    }
+                };
+                let message = if source.is_some() {
+                    "Edited contract passed compiler validation."
+                } else {
+                    "Edited contract passed compiler validation, but could not be attached to this chat. Open the session timeline."
+                };
+                api::UiEvent::Completed {
+                    message: message.to_owned(),
+                    session_id: session.id().to_owned(),
+                    operation: api::RequestMode::QuickEdit,
                     source,
                     contract_path: contract_path.to_string_lossy().replace('\\', "/"),
                 }
@@ -289,7 +344,9 @@ mod tests {
 
 async fn run(
     session: &SessionLogger,
+    request_mode: api::RequestMode,
     prompt_override: Option<String>,
+    contract_source: Option<String>,
     conversation_context: &[api::ConversationMessage],
     is_ui_request: bool,
     session_control: &connectors::OpenCodeSessionControl,
@@ -373,32 +430,45 @@ async fn run(
         prompt.chars().count()
     );
 
-    session.record("llm/configuration", "started", None, None, None, None, None);
-    let llm = match connectors::AiClient::from_env(&config.chat) {
-        Ok(llm) => {
-            session.record(
-                "llm/configuration",
-                "completed",
-                None,
-                None,
-                None,
-                None,
-                None,
-            );
-            llm
+    let llm = if request_mode == api::RequestMode::Prototype {
+        session.record("llm/configuration", "started", None, None, None, None, None);
+        match connectors::AiClient::from_env(&config.chat) {
+            Ok(llm) => {
+                session.record(
+                    "llm/configuration",
+                    "completed",
+                    None,
+                    None,
+                    None,
+                    None,
+                    None,
+                );
+                Some(llm)
+            }
+            Err(error) => {
+                session.record(
+                    "llm/configuration",
+                    "failed",
+                    None,
+                    None,
+                    None,
+                    None,
+                    Some(format!("{error:#}")),
+                );
+                return Err(error);
+            }
         }
-        Err(error) => {
-            session.record(
-                "llm/configuration",
-                "failed",
-                None,
-                None,
-                None,
-                None,
-                Some(format!("{error:#}")),
-            );
-            return Err(error);
-        }
+    } else {
+        session.record(
+            "llm/configuration",
+            "skipped",
+            None,
+            None,
+            Some("reason=Quick Edit uses the configured OpenCode Server model".to_owned()),
+            None,
+            None,
+        );
+        None
     };
     api::report_ui_progress(
         is_ui_request,
@@ -410,10 +480,12 @@ async fn run(
     );
 
     let outcome = workflow::run(
-        &llm,
+        request_mode,
+        llm.as_ref(),
         &config.memory,
         &config.opencode_server,
         &prompt,
+        contract_source.as_deref(),
         conversation_context,
         is_ui_request,
         session,
@@ -510,6 +582,32 @@ async fn run(
                     contract_path.display(),
                     spec_builder_opencode_session_id,
                     contract_builder_opencode_session_id,
+                    generated_files.len()
+                )),
+                None,
+                None,
+            );
+        }
+        workflow::RunOutcome::QuickEditCreated {
+            contract_path,
+            opencode_session_id,
+            generated_files,
+        } => {
+            eprintln!(
+                "[indicator-agent] Quick Edit contract validated at {} ({} files, OpenCode session {})",
+                contract_path.display(),
+                generated_files.len(),
+                opencode_session_id
+            );
+            session.record(
+                "request",
+                "completed",
+                None,
+                Some(started.elapsed()),
+                Some(format!(
+                    "mode=quick_edit, contract_path={}, opencode_session_id={}, generated_files={}",
+                    contract_path.display(),
+                    opencode_session_id,
                     generated_files.len()
                 )),
                 None,

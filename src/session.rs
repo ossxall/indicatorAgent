@@ -148,6 +148,13 @@ impl SessionLogger {
         self.prepare_indicator_dir_in(Path::new("sessions"))
     }
 
+    pub(crate) fn prepare_quick_edit_session(
+        &self,
+        contract_source: &str,
+    ) -> std::io::Result<(PathBuf, PathBuf, PathBuf)> {
+        self.prepare_quick_edit_session_in(Path::new("sessions"), contract_source)
+    }
+
     fn write_spec_in(&self, sessions_root: &Path, specification: &str) -> std::io::Result<PathBuf> {
         fs::create_dir_all(sessions_root)?;
         let session_dir = sessions_root.join(self.id());
@@ -171,6 +178,36 @@ impl SessionLogger {
         let indicator_dir = session_dir.join("indicator");
         create_private_directory(&indicator_dir)?;
         Ok(indicator_dir)
+    }
+
+    fn prepare_quick_edit_session_in(
+        &self,
+        sessions_root: &Path,
+        contract_source: &str,
+    ) -> std::io::Result<(PathBuf, PathBuf, PathBuf)> {
+        fs::create_dir_all(sessions_root)?;
+        let session_dir = sessions_root.join(self.id());
+        create_private_directory(&session_dir)?;
+        let indicator_dir = session_dir.join("indicator");
+        if let Err(error) = create_private_directory(&indicator_dir) {
+            let _ = fs::remove_dir(&session_dir);
+            return Err(error);
+        }
+
+        let input_path = indicator_dir.join("contract.input.ts");
+        let output_path = indicator_dir.join("contract.ts");
+        if let Err(error) = write_private_file(&input_path, contract_source.as_bytes()) {
+            let _ = fs::remove_dir_all(&session_dir);
+            return Err(error);
+        }
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&input_path, fs::Permissions::from_mode(0o400))?;
+        }
+
+        Ok((indicator_dir, input_path, output_path))
     }
 
     fn persist_to(&self, sessions_root: &Path) -> std::io::Result<PathBuf> {
@@ -465,6 +502,42 @@ mod tests {
             use std::os::unix::fs::PermissionsExt;
             assert_eq!(
                 fs::metadata(indicator_dir).unwrap().permissions().mode() & 0o077,
+                0
+            );
+        }
+    }
+
+    #[test]
+    fn quick_edit_session_preserves_input_and_output_as_private_artifacts() {
+        let root = tempfile::tempdir().unwrap();
+        let session = SessionLogger::new();
+        let source = "\nexport function run(context) { return context; }\n";
+
+        let (indicator_dir, input_path, output_path) = session
+            .prepare_quick_edit_session_in(root.path(), source)
+            .unwrap();
+        assert_eq!(fs::read(&input_path).unwrap(), source.as_bytes());
+        assert!(!output_path.exists());
+        assert_eq!(
+            indicator_dir,
+            root.path().join(session.id()).join("indicator")
+        );
+
+        write_private_file(&output_path, b"edited source").unwrap();
+        session.finish("succeeded");
+        let persisted = session.persist_to(root.path()).unwrap();
+        assert!(persisted.parent().unwrap().join("timeline.html").is_file());
+        assert_eq!(fs::read(&input_path).unwrap(), source.as_bytes());
+        assert_eq!(fs::read_to_string(&output_path).unwrap(), "edited source");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(
+                fs::metadata(&input_path).unwrap().permissions().mode() & 0o777,
+                0o400
+            );
+            assert_eq!(
+                fs::metadata(&output_path).unwrap().permissions().mode() & 0o077,
                 0
             );
         }

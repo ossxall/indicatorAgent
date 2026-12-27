@@ -5,7 +5,7 @@ mod openrouter;
 pub(crate) use opencode::EmbeddingClient;
 pub(crate) use opencode_server::{
     OpenCodeBuildResult, OpenCodeSessionControl, compose_contract_with_opencode,
-    implement_with_opencode,
+    edit_contract_with_opencode, implement_with_opencode,
 };
 
 use crate::{

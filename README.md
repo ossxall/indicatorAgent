@@ -1,15 +1,14 @@
 # indicatorAgent
 
-Rust AI agent that turns a natural-language indicator request into a complete
-Markdown technical specification and a TypeScript implementation. If the request
-includes indicator source code, it also translates the calculation as context for
-that specification.
+Rust AI agent with two workflows: Prototype creates a new indicator from a
+natural-language request, while the web UI's Quick Edit mode makes a focused
+change to a standalone `contract.ts`. Prototype remains the default for CLI runs.
 
 ## Requirements
 
 - Rust 1.95 or later (edition 2024)
-- Credentials for the selected chat provider: OpenCode (`OPENCODE_API_KEY`) or
-  OpenRouter (`OPENROUTER_API_KEY`).
+- Credentials for the selected chat provider (`OPENCODE_API_KEY` or
+  `OPENROUTER_API_KEY`) when using Prototype.
 - The OpenCode CLI, configured with a model/provider, for implementation and
   contract generation.
 - Node.js 22.14 or later and npm, for contract validation and the web UI.
@@ -54,7 +53,8 @@ export OPENCODE_API_KEY="..."
 ```
 
 The root `config.yaml` controls chat model selection, token budgets, and the
-shared OpenCode Server settings used by `specBuilder` and `contractBuilder`:
+shared OpenCode Server settings used by `specBuilder`, `contractBuilder`, and
+Quick Edit:
 
 ```yaml
 chat:
@@ -99,7 +99,7 @@ environment-only and is never read from `config.yaml`.
 Set `INDICATOR_AGENT_IMPLEMENTATION_MEMORY_ENABLED=false` to disable
 implementation memory.
 
-When enabled, the workflow searches implementation memory after saving the
+When enabled, Prototype searches implementation memory after saving the
 specification and passes a bounded prior example to `specBuilder` as untrusted
 reference material. After `/compiler` accepts `contract.ts`, it stores the
 specification and TypeScript artifacts in the separate local
@@ -117,14 +117,16 @@ OpenRouter defaults to `deepseek/deepseek-v4.1-flash-1214`, as in `/example/`.
 `INDICATOR_AGENT_ENDPOINT` overrides the active chat provider's endpoint;
 `INDICATOR_AGENT_OPENCODE_ENDPOINT` and
 `INDICATOR_AGENT_OPENROUTER_ENDPOINT` configure each adapter separately. The
-active workflow uses this chat API for the `Interpreter`, optional `BabelAgent`
+Prototype uses this chat API for the `Interpreter`, optional `BabelAgent`
 translation, and `specIndicator` stages. After the specification is saved,
 `specBuilder` uses the OpenCode Server API to create the implementation, then
 `contractBuilder` uses it again to combine the implementation and `visual.ts`
-into one `contract.ts` module. The root `opencode.json` registers the
-`open-charts-generator` skill from `open-charts/.agents/skills`; only the
-`contractBuilder` session is allowed to load that skill. These are separate
-OpenCode integrations: the server uses the OpenCode CLI's local
+into one `contract.ts` module. Quick Edit uses the same configured OpenCode
+Server/model to make a focused change to an imported standalone contract. The
+root `opencode.json` registers the `open-charts-generator` skill from
+`open-charts/.agents/skills`; only the `contractBuilder` and Quick Edit sessions
+are allowed to load that skill. These are separate OpenCode integrations: the
+server uses the OpenCode CLI's local
 provider configuration, not `OPENCODE_API_KEY` from the inference connector.
 By default, the agent starts `opencode serve` on a free loopback port and stops
 the process it started when the build ends. Set
@@ -134,15 +136,17 @@ API, including its session-wait endpoint, is experimental, so use a compatible
 OpenCode CLI version.
 The builder defaults to `opencode/deepseek-v4.1-flash`. Set
 `opencode_server.model` or `INDICATOR_AGENT_OPENCODE_MODEL` to another OpenCode
-model ID (`provider/model`, with an optional `#variant`) to override it for both
+model ID (`provider/model`, with an optional `#variant`) to override it for all
 builder sessions. The model must be available to the OpenCode server.
-Both builder sessions deny shell execution. `specBuilder` can edit files only in
+Builder sessions deny shell execution. `specBuilder` can edit files only in
 the current session's implementation directory and creates TypeScript
 implementation, visual, and test files. `contractBuilder` can edit only
 `contract.ts`; the workflow validates it with `/compiler` using the compiler's
 stdin entry point. If compilation fails, `contractBuilder` gets one correction
-attempt with bounded compiler diagnostics. The generated implementation and
-tests are not run by the workflow.
+attempt with bounded compiler diagnostics. Quick Edit can read its input
+snapshot and chart API guidance but can edit only its separate output
+`contract.ts`. Prototype generated implementation and tests are not run by the
+workflow.
 
 Implementation memory entries are therefore marked as compiler-validated, not
 test-validated. Retrieved implementations are references only; the current
@@ -205,6 +209,33 @@ when it is saved; after the contract compiles, the chat reports completion and
 offers the contract source for loading into the editor. Final results link to the
 session timeline. The API serves session timelines but does not expose session
 JSON.
+
+### Quick Edit
+
+The editor supports pasting or importing a UTF-8 `.ts` contract and downloading
+the current editor contents or an edited result as a new `.ts` file. Importing
+never changes the original file, and the editor's local save continues to use
+this browser's `localStorage`.
+
+Choose **Quick Edit** in the UI to request a focused change. Quick Edit sends the
+exact current editor snapshot and the latest edit instruction to the configured
+OpenCode Server/model. The UI discloses this before submission. Each request
+creates an independent private workflow session with
+`indicator/contract.input.ts` (the unchanged source snapshot),
+`indicator/contract.ts` (the edited copy), `session.json`, and `timeline.html`.
+It does not read or modify an earlier session and does not need the source
+computer's session files.
+
+The input must be a standalone contract accepted by this repository's compiler:
+it must export `run(context)`, use the provided `ChartGenerator` and read-only
+`ohlcvData`, and avoid local files or unavailable runtime dependencies. The
+compiler currently permits `zod` as the only import. Missing dependencies or
+unsupported contract shapes are reported as compiler diagnostics. Quick Edit
+uses the compiler only; it does not run generated TypeScript tests. Invalid
+output can receive at most one correction attempt, and an unvalidated result is
+never offered for application. Review the before/after diff, then explicitly
+apply the result (only while the editor still matches the submitted snapshot) or
+download it.
 
 ## Usage
 

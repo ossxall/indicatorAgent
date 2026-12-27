@@ -12,6 +12,7 @@ use axum::{
     routing::{get, post},
 };
 use futures_util::stream;
+use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::{
     collections::HashMap, convert::Infallible, io::Write, path::PathBuf, process::Stdio, sync::Arc,
@@ -29,6 +30,7 @@ const INTERNAL_CHAT_MODE: &str = "__run_chat";
 const MAX_PROMPT_CHARACTERS: usize = 12_000;
 const MAX_CONVERSATION_CHARACTERS: usize = 60_000;
 const MAX_CONVERSATION_MESSAGES: usize = 100;
+pub(crate) const MAX_QUICK_EDIT_SOURCE_CHARACTERS: usize = 100_000;
 
 type StopAcknowledgement = oneshot::Sender<std::result::Result<(), String>>;
 
@@ -38,7 +40,7 @@ struct ApiState {
     active_requests: Arc<Mutex<HashMap<String, mpsc::UnboundedSender<StopAcknowledgement>>>>,
 }
 
-#[derive(Clone, Copy, Deserialize, Serialize, PartialEq, Eq)]
+#[derive(Clone, Copy, Deserialize, JsonSchema, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 pub(crate) enum MessageRole {
     User,
@@ -54,16 +56,37 @@ impl MessageRole {
     }
 }
 
-#[derive(Clone, Deserialize, Serialize)]
+impl RequestMode {
+    pub(crate) fn as_str(self) -> &'static str {
+        match self {
+            Self::Prototype => "prototype",
+            Self::QuickEdit => "quick_edit",
+        }
+    }
+}
+
+#[derive(Clone, Deserialize, JsonSchema, Serialize)]
 pub(crate) struct ConversationMessage {
     pub(crate) role: MessageRole,
     pub(crate) content: String,
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize)]
 pub(crate) struct GenerateRequest {
     pub(crate) request_id: String,
     pub(crate) messages: Vec<ConversationMessage>,
+    #[serde(default)]
+    pub(crate) mode: RequestMode,
+    #[serde(default)]
+    pub(crate) contract_source: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum RequestMode {
+    #[default]
+    Prototype,
+    QuickEdit,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -95,6 +118,7 @@ pub(crate) enum UiEvent {
     Completed {
         message: String,
         session_id: String,
+        operation: RequestMode,
         source: Option<String>,
         contract_path: String,
     },
@@ -134,6 +158,7 @@ pub(crate) enum UiProgressStage {
     ContractComposition,
     ContractValidation,
     MemoryStorage,
+    QuickEdit,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
@@ -233,50 +258,8 @@ async fn generate_indicator(
         ));
     }
 
-    if request.messages.is_empty() || request.messages.len() > MAX_CONVERSATION_MESSAGES {
-        return Err(api_error(
-            StatusCode::BAD_REQUEST,
-            "The conversation must contain between 1 and 100 messages.",
-        ));
-    }
-
-    let Some(current_message) = request.messages.last() else {
-        return Err(api_error(
-            StatusCode::BAD_REQUEST,
-            "Enter an indicator request to continue.",
-        ));
-    };
-    if current_message.role != MessageRole::User {
-        return Err(api_error(
-            StatusCode::BAD_REQUEST,
-            "The latest conversation message must be from the user.",
-        ));
-    }
-
-    let prompt = current_message.content.trim();
-    if prompt.is_empty() {
-        return Err(api_error(
-            StatusCode::BAD_REQUEST,
-            "Enter an indicator request to continue.",
-        ));
-    }
-    if prompt.chars().count() > MAX_PROMPT_CHARACTERS {
-        return Err(api_error(
-            StatusCode::PAYLOAD_TOO_LARGE,
-            "The request is too long. Keep it under 12,000 characters.",
-        ));
-    }
-    let conversation_characters = request
-        .messages
-        .iter()
-        .map(|message| message.content.chars().count())
-        .sum::<usize>();
-    if conversation_characters > MAX_CONVERSATION_CHARACTERS {
-        return Err(api_error(
-            StatusCode::PAYLOAD_TOO_LARGE,
-            "The conversation is too long. Start a new chat or remove older messages.",
-        ));
-    }
+    let conversation_characters = validate_generate_request(&request)
+        .map_err(|(status, message)| api_error(status, &message))?;
     eprintln!(
         "[indicator-agent] UI request received ({} messages, {} characters)",
         request.messages.len(),
@@ -483,6 +466,88 @@ async fn generate_indicator(
         .into_response())
 }
 
+fn validate_generate_request(
+    request: &GenerateRequest,
+) -> std::result::Result<usize, (StatusCode, String)> {
+    if request.messages.is_empty() || request.messages.len() > MAX_CONVERSATION_MESSAGES {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            "The conversation must contain between 1 and 100 messages.".to_owned(),
+        ));
+    }
+
+    let Some(current_message) = request.messages.last() else {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            "Enter an indicator request to continue.".to_owned(),
+        ));
+    };
+    if current_message.role != MessageRole::User {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            "The latest conversation message must be from the user.".to_owned(),
+        ));
+    }
+
+    let prompt = current_message.content.trim();
+    if prompt.is_empty() {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            "Enter an indicator request to continue.".to_owned(),
+        ));
+    }
+    if prompt.chars().count() > MAX_PROMPT_CHARACTERS {
+        return Err((
+            StatusCode::PAYLOAD_TOO_LARGE,
+            "The request is too long. Keep it under 12,000 characters.".to_owned(),
+        ));
+    }
+
+    let conversation_characters = request
+        .messages
+        .iter()
+        .map(|message| message.content.chars().count())
+        .sum::<usize>();
+    if conversation_characters > MAX_CONVERSATION_CHARACTERS {
+        return Err((
+            StatusCode::PAYLOAD_TOO_LARGE,
+            "The conversation is too long. Start a new chat or remove older messages.".to_owned(),
+        ));
+    }
+
+    match (request.mode, request.contract_source.as_deref()) {
+        (RequestMode::Prototype, Some(_)) => {
+            return Err((
+                StatusCode::BAD_REQUEST,
+                "Prototype requests must not include contract_source.".to_owned(),
+            ));
+        }
+        (RequestMode::QuickEdit, None) => {
+            return Err((
+                StatusCode::BAD_REQUEST,
+                "Quick Edit requires a contract source.".to_owned(),
+            ));
+        }
+        (RequestMode::QuickEdit, Some(source)) if source.trim().is_empty() => {
+            return Err((
+                StatusCode::BAD_REQUEST,
+                "Quick Edit requires a non-empty contract source.".to_owned(),
+            ));
+        }
+        (RequestMode::QuickEdit, Some(source))
+            if source.chars().count() > MAX_QUICK_EDIT_SOURCE_CHARACTERS =>
+        {
+            return Err((
+                StatusCode::PAYLOAD_TOO_LARGE,
+                "The contract source exceeds the 100,000 character limit.".to_owned(),
+            ));
+        }
+        _ => {}
+    }
+
+    Ok(conversation_characters)
+}
+
 async fn stop_indicator(
     State(state): State<ApiState>,
     AxumPath(request_id): AxumPath<String>,
@@ -585,6 +650,8 @@ mod tests {
                     role: MessageRole::User,
                     content: "Create an indicator".to_owned(),
                 }],
+                mode: RequestMode::default(),
+                contract_source: None,
             },
         };
         let run_json = serde_json::to_value(run_command).unwrap();
@@ -631,6 +698,7 @@ mod tests {
         let event = UiEvent::Completed {
             message: "Done".to_owned(),
             session_id: "test-session".to_owned(),
+            operation: RequestMode::Prototype,
             source: Some("export function calculate() {}".to_owned()),
             contract_path: "sessions/test-session/indicator/contract.ts".to_owned(),
         };
@@ -678,5 +746,59 @@ mod tests {
         );
         assert!(!should_emit_missing_result_error(true));
         assert!(should_emit_missing_result_error(false));
+    }
+
+    #[test]
+    fn request_modes_default_and_validate_contract_source_without_normalizing_it() {
+        let legacy: GenerateRequest = serde_json::from_str(
+            r#"{"request_id":"legacy","messages":[{"role":"user","content":"Create an indicator"}]}"#,
+        )
+        .unwrap();
+        assert_eq!(legacy.mode, RequestMode::Prototype);
+        assert!(legacy.contract_source.is_none());
+        assert!(validate_generate_request(&legacy).is_ok());
+
+        let source = " \nexport function run(context) { return context.ChartGenerator; }\n ";
+        let quick = GenerateRequest {
+            request_id: "quick".to_owned(),
+            messages: vec![ConversationMessage {
+                role: MessageRole::User,
+                content: "Add a title".to_owned(),
+            }],
+            mode: RequestMode::QuickEdit,
+            contract_source: Some(source.to_owned()),
+        };
+        assert!(validate_generate_request(&quick).is_ok());
+        assert_eq!(quick.contract_source.as_deref(), Some(source));
+
+        let mut missing_source = quick.clone();
+        missing_source.contract_source = None;
+        assert_eq!(
+            validate_generate_request(&missing_source).unwrap_err().0,
+            StatusCode::BAD_REQUEST
+        );
+
+        let mut prototype_with_source = legacy;
+        prototype_with_source.contract_source = Some("export {}".to_owned());
+        assert_eq!(
+            validate_generate_request(&prototype_with_source)
+                .unwrap_err()
+                .0,
+            StatusCode::BAD_REQUEST
+        );
+
+        let mut blank_source = quick.clone();
+        blank_source.contract_source = Some(" \n\t".to_owned());
+        assert_eq!(
+            validate_generate_request(&blank_source).unwrap_err().0,
+            StatusCode::BAD_REQUEST
+        );
+
+        let mut oversized = quick;
+        oversized.contract_source = Some("é".repeat(MAX_QUICK_EDIT_SOURCE_CHARACTERS + 1));
+        assert_eq!(
+            validate_generate_request(&oversized).unwrap_err().0,
+            StatusCode::PAYLOAD_TOO_LARGE
+        );
     }
 }

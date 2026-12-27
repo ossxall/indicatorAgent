@@ -6,10 +6,12 @@ import AgentChat from './AgentChat.vue'
 
 const props = defineProps<{
   document: ChartDocument | null
+  source: string
 }>()
 
 const emit = defineEmits<{
   'generated-source': [source: string]
+  'apply-edit': [source: string]
 }>()
 
 const previewElement = ref<HTMLElement | null>(null)
@@ -67,7 +69,9 @@ onBeforeUnmount(() => client?.destroy())
       </section>
       <AgentChat
         class="preview-chat-surface"
+        :contract-source="source"
         @generated-source="emit('generated-source', $event)"
+        @apply-edit="emit('apply-edit', $event)"
       />
     </div>
   </section>
