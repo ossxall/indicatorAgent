@@ -14,6 +14,13 @@ const MAX_EMBEDDING_INPUTS: usize = 64;
 const MAX_EMBEDDING_INPUT_BYTES: usize = 16_384;
 const MAX_EMBEDDING_RESPONSE_BYTES: usize = 4 * 1024 * 1024;
 
+#[derive(Serialize)]
+struct StreamingChatRequest<'a> {
+    #[serde(flatten)]
+    request: &'a ChatRequest<'a>,
+    stream: bool,
+}
+
 #[derive(Clone)]
 pub(super) struct Connector {
     client: Client,
@@ -56,7 +63,41 @@ impl Connector {
         self.client
             .post(&self.endpoint)
             .bearer_auth(&self.api_key)
-            .json(request)
+            .header(reqwest::header::ACCEPT, "text/event-stream")
+            .json(&StreamingChatRequest {
+                request,
+                stream: true,
+            })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::connectors::ChatMessage;
+
+    #[test]
+    fn chat_request_enables_sse_streaming() {
+        let request = ChatRequest {
+            model: "deepseek-v4.1-flash",
+            messages: vec![ChatMessage {
+                role: "user",
+                content: "write a spec",
+            }],
+            temperature: 0.1,
+            max_tokens: 8192,
+            reasoning_max_tokens: Some(4096),
+        };
+        let body = serde_json::to_value(StreamingChatRequest {
+            request: &request,
+            stream: true,
+        })
+        .unwrap();
+
+        assert_eq!(body["stream"], true);
+        assert_eq!(body["model"], "deepseek-v4.1-flash");
+        assert_eq!(body["messages"][0]["content"], "write a spec");
+        assert_eq!(body["reasoning_max_tokens"], 4096);
     }
 }
 

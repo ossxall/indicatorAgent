@@ -13,7 +13,8 @@ use crate::{
     session::SessionLogger,
 };
 use anyhow::{Context, Result, bail};
-use reqwest::RequestBuilder;
+use futures_util::StreamExt;
+use reqwest::{RequestBuilder, Response};
 use serde::Serialize;
 use serde_json::Value;
 use std::{
@@ -328,8 +329,12 @@ impl AiClient {
             bail!("the AI provider returned HTTP {status}: {diagnostic}");
         }
         eprintln!(
-            "[indicator-agent] {provider_name} response headers received: {phase} (HTTP {status}, content_length={:?})",
-            response.content_length()
+            "[indicator-agent] {provider_name} response headers received: {phase} (HTTP {status}, content_length={:?}, content_type={:?})",
+            response.content_length(),
+            response
+                .headers()
+                .get(reqwest::header::CONTENT_TYPE)
+                .and_then(|value| value.to_str().ok())
         );
         if response
             .content_length()
@@ -340,6 +345,14 @@ impl AiClient {
                 MAX_RESPONSE_BYTES
             );
             bail!("the AI provider response exceeds the allowed size");
+        }
+        let is_event_stream = response
+            .headers()
+            .get(reqwest::header::CONTENT_TYPE)
+            .and_then(|value| value.to_str().ok())
+            .is_some_and(is_event_stream_content_type);
+        if is_event_stream {
+            return read_streaming_chat_response(response, provider_name, phase, started).await;
         }
         let mut bytes = Vec::new();
         loop {
@@ -424,6 +437,228 @@ impl AiClient {
         );
         Ok(content)
     }
+}
+
+fn is_event_stream_content_type(content_type: &str) -> bool {
+    content_type
+        .split(';')
+        .next()
+        .is_some_and(|media_type| media_type.trim().eq_ignore_ascii_case("text/event-stream"))
+}
+
+async fn read_streaming_chat_response(
+    response: Response,
+    provider_name: &str,
+    phase: &str,
+    started: Instant,
+) -> Result<String> {
+    let mut stream = response.bytes_stream();
+    let mut decoder = ChatSseDecoder::default();
+    let mut completion = StreamedChatCompletion::default();
+    let mut response_bytes = 0usize;
+    let mut done = false;
+
+    while let Some(chunk) = stream.next().await {
+        let chunk = match chunk {
+            Ok(chunk) => chunk,
+            Err(error) => {
+                eprintln!(
+                    "[indicator-agent] {provider_name} streaming response read failed: {phase} ({error}, {:.1}s)",
+                    started.elapsed().as_secs_f64()
+                );
+                return Err(error).context("could not read the streaming AI provider response");
+            }
+        };
+        response_bytes = response_bytes.saturating_add(chunk.len());
+        if response_bytes > MAX_RESPONSE_BYTES {
+            eprintln!(
+                "[indicator-agent] {provider_name} streaming response rejected: {phase} (streamed size exceeds {} bytes)",
+                MAX_RESPONSE_BYTES
+            );
+            bail!("the AI provider response exceeds the allowed size");
+        }
+
+        for data in decoder.push(&chunk).with_context(|| {
+            format!("invalid streaming response from {provider_name} during {phase}")
+        })? {
+            if completion.apply_data(&data)? {
+                done = true;
+                break;
+            }
+        }
+        if done {
+            break;
+        }
+    }
+
+    if !done {
+        for data in decoder.finish().with_context(|| {
+            format!("invalid streaming response from {provider_name} during {phase}")
+        })? {
+            if completion.apply_data(&data)? {
+                break;
+            }
+        }
+    }
+
+    eprintln!(
+        "[indicator-agent] {provider_name} streaming response body received: {phase} ({} bytes)",
+        response_bytes
+    );
+    if completion.content.trim().is_empty() {
+        let usage = completion
+            .usage
+            .as_ref()
+            .map(describe_usage)
+            .unwrap_or_else(|| "missing".to_owned());
+        eprintln!(
+            "[indicator-agent] {provider_name} streaming response had no usable text: {phase} (elapsed={:.1}s, response_bytes={response_bytes}, usage={usage})",
+            started.elapsed().as_secs_f64()
+        );
+        bail!("{provider_name} returned a streaming response without text content during {phase}");
+    }
+    if completion.finish_reason.as_deref() == Some("length") {
+        eprintln!(
+            "[indicator-agent] {provider_name} streaming response truncated: {phase} (finish_reason=length, content={} characters, elapsed={:.1}s)",
+            completion.content.chars().count(),
+            started.elapsed().as_secs_f64()
+        );
+        bail!(
+            "{provider_name} truncated the streaming response during {phase} (finish_reason=length)"
+        );
+    }
+
+    let finish_reason = completion.finish_reason.as_deref().unwrap_or("unknown");
+    let usage = completion
+        .usage
+        .as_ref()
+        .map(describe_usage)
+        .unwrap_or_else(|| "missing".to_owned());
+    eprintln!(
+        "[indicator-agent] {provider_name} streaming request completed: {phase} (choices={}, finish_reason={finish_reason}, content={} characters, elapsed={:.1}s, usage={usage})",
+        completion.choices,
+        completion.content.chars().count(),
+        started.elapsed().as_secs_f64()
+    );
+    Ok(completion.content)
+}
+
+#[derive(Default)]
+struct ChatSseDecoder {
+    pending_line: Vec<u8>,
+    data_lines: Vec<String>,
+}
+
+impl ChatSseDecoder {
+    fn push(&mut self, bytes: &[u8]) -> Result<Vec<String>> {
+        let mut events = Vec::new();
+        let mut line_start = 0;
+        for (index, byte) in bytes.iter().enumerate() {
+            if *byte == b'\n' {
+                self.pending_line
+                    .extend_from_slice(&bytes[line_start..index]);
+                self.consume_line(&mut events)?;
+                line_start = index + 1;
+            }
+        }
+        self.pending_line.extend_from_slice(&bytes[line_start..]);
+        if self.pending_line.len() > MAX_RESPONSE_BYTES {
+            bail!("the AI provider sent an oversized streaming event line");
+        }
+        Ok(events)
+    }
+
+    fn finish(&mut self) -> Result<Vec<String>> {
+        let mut events = Vec::new();
+        if !self.pending_line.is_empty() {
+            self.consume_line(&mut events)?;
+        }
+        self.dispatch_event(&mut events);
+        Ok(events)
+    }
+
+    fn consume_line(&mut self, events: &mut Vec<String>) -> Result<()> {
+        if self.pending_line.last() == Some(&b'\r') {
+            self.pending_line.pop();
+        }
+        let line = std::str::from_utf8(&self.pending_line)
+            .context("the AI provider sent a non-UTF-8 streaming event")?;
+        if line.is_empty() {
+            self.dispatch_event(events);
+        } else if !line.starts_with(':') {
+            let (field, value) = line.split_once(':').map_or((line, ""), |(field, value)| {
+                (field, value.strip_prefix(' ').unwrap_or(value))
+            });
+            if field == "data" {
+                self.data_lines.push(value.to_owned());
+            }
+        }
+        self.pending_line.clear();
+        Ok(())
+    }
+
+    fn dispatch_event(&mut self, events: &mut Vec<String>) {
+        if !self.data_lines.is_empty() {
+            events.push(self.data_lines.join("\n"));
+            self.data_lines.clear();
+        }
+    }
+}
+
+#[derive(Default)]
+struct StreamedChatCompletion {
+    content: String,
+    finish_reason: Option<String>,
+    choices: usize,
+    usage: Option<Value>,
+}
+
+impl StreamedChatCompletion {
+    fn apply_data(&mut self, data: &str) -> Result<bool> {
+        if data.trim() == "[DONE]" {
+            return Ok(true);
+        }
+        let event: Value =
+            serde_json::from_str(data).context("the AI provider sent invalid streaming JSON")?;
+        if event.get("error").is_some_and(|error| !error.is_null()) {
+            bail!(
+                "the AI provider returned a streaming error: {}",
+                describe_http_error(&event)
+            );
+        }
+
+        if let Some(choices) = event.get("choices").and_then(Value::as_array) {
+            self.choices = self.choices.max(choices.len());
+            for choice in choices {
+                if let Some(delta) = choice.get("delta")
+                    && let Some(text) = extract_delta_content(delta)
+                {
+                    self.content.push_str(&text);
+                }
+                if let Some(finish_reason) = choice.get("finish_reason").and_then(Value::as_str) {
+                    self.finish_reason = Some(finish_reason.to_owned());
+                }
+            }
+        }
+        if let Some(usage) = event.get("usage").filter(|usage| !usage.is_null()) {
+            self.usage = Some(usage.clone());
+        }
+        Ok(false)
+    }
+}
+
+fn extract_delta_content(delta: &Value) -> Option<String> {
+    let content = delta.get("content")?;
+    let text = match content {
+        Value::String(text) => text.clone(),
+        Value::Array(parts) => parts
+            .iter()
+            .filter_map(|part| part.get("text").and_then(Value::as_str))
+            .collect::<Vec<_>>()
+            .join("\n"),
+        _ => return None,
+    };
+    (!text.is_empty()).then_some(text)
 }
 
 async fn describe_http_error_body(response: &mut reqwest::Response) -> String {
@@ -705,6 +940,81 @@ mod tests {
         assert_eq!(
             extract_choice_content(&blocks_choice).as_deref(),
             Some("first\nsecond")
+        );
+    }
+
+    #[test]
+    fn event_stream_content_type_is_case_insensitive_and_allows_parameters() {
+        assert!(is_event_stream_content_type("text/event-stream"));
+        assert!(is_event_stream_content_type(
+            "Text/Event-Stream; charset=utf-8"
+        ));
+        assert!(!is_event_stream_content_type("application/json"));
+    }
+
+    #[test]
+    fn sse_decoder_handles_split_utf8_crlf_and_multiple_events() {
+        let mut decoder = ChatSseDecoder::default();
+        let mut completion = StreamedChatCompletion::default();
+
+        assert!(
+            decoder
+                .push(b": heartbeat\r\ndata: {\"choices\":[{\"delta\":{\"content\":\"caf")
+                .unwrap()
+                .is_empty()
+        );
+        assert!(decoder.push(b"\xc3").unwrap().is_empty());
+        let events = decoder
+            .push(
+                b"\xa9\"},\"finish_reason\":null}]}\r\n\r\ndata: {\"choices\":[{\"delta\":{\"content\":\"!\"},\"finish_reason\":\"stop\"}]}\r\n\r\ndata: {\"usage\":{\"prompt_tokens\":12,\"completion_tokens\":4,\"total_tokens\":16}}\r\n\r\ndata: [DONE]\r\n\r\n",
+            )
+            .unwrap();
+
+        let mut done = false;
+        for event in events {
+            done |= completion.apply_data(&event).unwrap();
+        }
+
+        assert!(done);
+        assert_eq!(completion.content, "café!");
+        assert_eq!(completion.finish_reason.as_deref(), Some("stop"));
+        assert_eq!(completion.choices, 1);
+        assert_eq!(completion.usage.as_ref().unwrap()["total_tokens"], 16);
+        assert!(decoder.finish().unwrap().is_empty());
+    }
+
+    #[test]
+    fn sse_decoder_dispatches_a_final_event_at_eof() {
+        let mut decoder = ChatSseDecoder::default();
+
+        assert!(
+            decoder
+                .push(b"data: {\"choices\":[{\"delta\":{\"content\":\"complete\"}}]}")
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(
+            decoder.finish().unwrap(),
+            vec![r#"{"choices":[{"delta":{"content":"complete"}}]}"#]
+        );
+    }
+
+    #[test]
+    fn streamed_completion_rejects_provider_errors_and_invalid_json() {
+        let mut completion = StreamedChatCompletion::default();
+        assert!(
+            completion
+                .apply_data(r#"{"error":{"code":"busy","message":"try later"}}"#)
+                .unwrap_err()
+                .to_string()
+                .contains("busy")
+        );
+        assert!(
+            completion
+                .apply_data("not-json")
+                .unwrap_err()
+                .to_string()
+                .contains("invalid streaming JSON")
         );
     }
 
