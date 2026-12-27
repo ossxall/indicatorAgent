@@ -5,8 +5,8 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
-    "predev": "npm --prefix ../open-charts run build",
-    "prebuild": "npm --prefix ../open-charts run build",
+    "predev": "npm --prefix ../open-charts run build && npm --prefix ../open-diff run build:lib",
+    "prebuild": "npm --prefix ../open-charts run build && npm --prefix ../open-diff run build:lib",
     "build": "run-s build-only type-check",
     "preview": "vite preview",
     "build-only": "vite build",
@@ -16,6 +16,7 @@
     "@nuxt/ui": "^4.13.3",
     "monaco-editor": "^0.58.0",
     "open-charts": "file:../open-charts",
+    "open-diff": "file:../open-diff",
     "pinia": "^4.1.0",
     "tailwindcss": "^4.3.5",
     "vue": "^3.5.47"

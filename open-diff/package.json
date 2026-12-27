@@ -1,12 +1,31 @@
 {
-  "name": "comparador-codigo",
+  "name": "open-diff",
   "version": "1.0.0",
   "description": "Comparador de texto por líneas (algoritmo Myers), sin dependencias en ejecución.",
+  "license": "GPL-3.0-only",
   "type": "module",
-  "main": "dist/myers-diff.js",
-  "types": "dist/myers-diff.d.ts",
+  "main": "./dist/myers-diff.js",
+  "module": "./dist/myers-diff.js",
+  "types": "./dist/myers-diff.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/myers-diff.d.ts",
+      "import": "./dist/myers-diff.js"
+    },
+    "./render": {
+      "types": "./dist/render.d.ts",
+      "import": "./dist/render.js"
+    }
+  },
+  "files": [
+    "dist",
+    "style.css",
+    "LICENSE",
+    "myers-diff.md"
+  ],
   "scripts": {
     "build": "tsc && node scripts/build-demo.mjs",
+    "build:lib": "tsc",
     "test": "npm run build && node --test"
   },
   "devDependencies": {

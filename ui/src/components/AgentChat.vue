@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { useClipboard } from '@vueuse/core'
+import { diffLines } from 'open-diff'
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 
 const CHAT_STORAGE_KEY = 'indicator-agent.chat-sessions.v1'
@@ -775,38 +776,25 @@ interface QuickEditDiffRow {
   text: string
 }
 
+const quickEditDiffType = {
+  equal: 'unchanged',
+  delete: 'removed',
+  insert: 'added',
+} as const
+
+const quickEditDiffCache = new WeakMap<object, QuickEditDiffRow[]>()
+
 function getQuickEditDiff(
   part: Extract<AgentMessage['parts'][number], { type: 'quick_edit' }>,
 ): QuickEditDiffRow[] {
-  const before = part.originalSource.split(/\r?\n/)
-  const after = part.source.split(/\r?\n/)
-  let prefix = 0
-  while (prefix < before.length && prefix < after.length && before[prefix] === after[prefix]) {
-    prefix += 1
-  }
+  const cachedRows = quickEditDiffCache.get(part)
+  if (cachedRows) return cachedRows
 
-  let suffix = 0
-  while (
-    suffix < before.length - prefix &&
-    suffix < after.length - prefix &&
-    before[before.length - 1 - suffix] === after[after.length - 1 - suffix]
-  ) {
-    suffix += 1
-  }
-
-  const rows: QuickEditDiffRow[] = []
-  for (const line of before.slice(0, prefix)) rows.push({ type: 'unchanged', text: line })
-  for (const line of before.slice(prefix, before.length - suffix)) {
-    rows.push({ type: 'removed', text: line })
-  }
-  for (const line of after.slice(prefix, after.length - suffix)) {
-    rows.push({ type: 'added', text: line })
-  }
-  if (suffix > 0) {
-    for (const line of before.slice(before.length - suffix)) {
-      rows.push({ type: 'unchanged', text: line })
-    }
-  }
+  const rows = diffLines(part.originalSource, part.source).map(({ type, value }) => ({
+    type: quickEditDiffType[type],
+    text: value,
+  }))
+  quickEditDiffCache.set(part, rows)
   return rows
 }
 
