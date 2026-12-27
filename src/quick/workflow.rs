@@ -43,22 +43,25 @@ pub(crate) async fn run(
         None,
     );
 
-    let (indicator_directory, input_contract_path, contract_path) = session
-        .prepare_quick_edit_session(contract_source)
-        .context("could not create the private Quick Edit session")?;
-    let result = builder::build(
-        opencode_server,
-        session,
-        session_control,
-        &indicator_directory,
-        &input_contract_path,
-        &contract_path,
-        edit_instruction,
-        conversation_context,
-        is_ui_request,
-    )
-    .await
-    .context("Quick Edit could not produce a compiler-valid contract");
+    let result = async {
+        let (indicator_directory, input_contract_path, contract_path) = session
+            .prepare_quick_edit_session(contract_source)
+            .context("could not create the private Quick Edit session")?;
+        builder::build(
+            opencode_server,
+            session,
+            session_control,
+            &indicator_directory,
+            &input_contract_path,
+            &contract_path,
+            edit_instruction,
+            conversation_context,
+            is_ui_request,
+        )
+        .await
+        .context("Quick Edit could not produce a compiler-valid contract")
+    }
+    .await;
 
     match &result {
         Ok(result) => session.record(
